@@ -203,3 +203,12 @@ The system aims to:
 - **For staff:** Easier appointment handling and real-time medicine stock tracking.
 - **For administrators:** Reports that help monitor clinic performance.
 - **For pet owners:** Better care and up-to-date health records for their pets.
+
+---
+
+## 13. Tax in sales (see `VetCare_Tax_Feature.md`)
+
+- **Billing** can charge tax on every sale. Each clinic picks **No tax**, **Tax added on top** or **Tax included in prices** in Clinic settings → Tax (rate 0–30%, default VAT 12%, off by default).
+- **Database:** Bill gets SubtotalAmount, TaxAmount, TaxMode and TaxRate; BillItem and Medicine get IsTaxable; Clinic gets TIN; four new SystemSetting rows (`Tax.Mode`, `Tax.Label`, `Tax.Rate`, `Tax.ConsultationTaxable`). No new table.
+- Each bill keeps the tax mode and rate it was created with, so old bills never change. Receipts show the TIN and a tax breakdown. Reports add **Sales & tax summary** (#18).
+- **Documents:** `VetCare_Tax_Feature.md` describes the feature; the Billing, System Settings, Pharmacy and Reports module files list their tax changes.

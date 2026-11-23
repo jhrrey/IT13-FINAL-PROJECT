@@ -46,7 +46,7 @@ public sealed class MedicineRepository
 {
     private const string Columns = @"
 m.MedicineID, m.ClinicID, m.MedicineName, m.Category, m.Unit, m.StockQty, m.ReorderLevel, m.UnitPrice, m.ExpiryDate,
-m.CreatedAt, m.UpdatedAt, m.IsDeleted, m.SyncStatus";
+m.CreatedAt, m.UpdatedAt, m.IsDeleted, m.SyncStatus, m.IsTaxable";
 
     /// <summary>0 in stock, 1 low, 2 out, 3 expiring soon, 4 expired (same order as <see cref="StockStatus"/>).</summary>
     private const string StatusCase = @"
@@ -162,8 +162,8 @@ WHERE ClinicID = @ClinicID AND IsDeleted = 0 AND MedicineName = @Name AND Unit =
         {
             int id;
             await using (var c = new SqlCommand(@"
-INSERT INTO Medicine (ClinicID, MedicineName, Category, Unit, StockQty, ReorderLevel, UnitPrice, ExpiryDate, SyncStatus)
-VALUES (@ClinicID, @Name, @Category, @Unit, @Stock, @Reorder, @Price, @Expiry, 'Synced');
+INSERT INTO Medicine (ClinicID, MedicineName, Category, Unit, StockQty, ReorderLevel, UnitPrice, ExpiryDate, IsTaxable, SyncStatus)
+VALUES (@ClinicID, @Name, @Category, @Unit, @Stock, @Reorder, @Price, @Expiry, @Taxable, 'Synced');
 SELECT CAST(SCOPE_IDENTITY() AS int);", connection, tx))
             {
                 AddEditable(c, m);
@@ -189,7 +189,7 @@ SELECT CAST(SCOPE_IDENTITY() AS int);", connection, tx))
     {
         const string sql = @"
 UPDATE Medicine SET MedicineName = @Name, Category = @Category, Unit = @Unit, ReorderLevel = @Reorder, UnitPrice = @Price,
-       ExpiryDate = @Expiry, UpdatedAt = GETDATE(), SyncStatus = 'Synced'
+       ExpiryDate = @Expiry, IsTaxable = @Taxable, UpdatedAt = GETDATE(), SyncStatus = 'Synced'
 WHERE MedicineID = @ID AND ClinicID = @ClinicID AND IsDeleted = 0;";
         await using var connection = await Database.OpenAsync();
         await using var command = new SqlCommand(sql, connection);
@@ -204,11 +204,12 @@ WHERE MedicineID = @ID AND ClinicID = @ClinicID AND IsDeleted = 0;";
         ChangeStockAsync(clinicId, medicineId, quantity, "Stock In", remarks, userId, newExpiry);
 
     /// <summary>Count correction / Expired / Damaged with a signed quantity. Refused below 0 (rule 9).</summary>
-    public Task<StockChangeResult> AdjustAsync(int clinicId, int medicineId, string type, int signedQuantity, string reason, int userId) =>
-        ChangeStockAsync(clinicId, medicineId, signedQuantity, type, reason, userId, null);
+    /// <param name="audit">Audit Trail rule 2: saved in the same transaction as the adjustment.</param>
+    public Task<StockChangeResult> AdjustAsync(int clinicId, int medicineId, string type, int signedQuantity, string reason, int userId, AuditEntry audit = null) =>
+        ChangeStockAsync(clinicId, medicineId, signedQuantity, type, reason, userId, null, audit);
 
     private static async Task<StockChangeResult> ChangeStockAsync(int clinicId, int medicineId, int signedQuantity, string type,
-        string remarks, int userId, DateTime? newExpiry)
+        string remarks, int userId, DateTime? newExpiry, AuditEntry audit = null)
     {
         await using var connection = await Database.OpenAsync();
         await using var tx = (SqlTransaction)await connection.BeginTransactionAsync();
@@ -234,6 +235,7 @@ WHERE MedicineID = @ID;", connection, tx))
                 await c.ExecuteNonQueryAsync();
             }
             await LogAsync(connection, tx, clinicId, medicineId, type, signedQuantity, remarks, userId);
+            if (audit != null) await AuditRepository.InsertAsync(audit, connection, tx);
             await tx.CommitAsync();
             return StockChangeResult.Saved;
         }
@@ -297,6 +299,7 @@ VALUES (@C, @M, @Type, @Q, @R, @Notes, @U);", connection, tx);
         c.Parameters.AddWithValue("@Reorder", m.ReorderLevel);
         c.Parameters.Add(new SqlParameter("@Price", SqlDbType.Decimal) { Precision = 10, Scale = 2, Value = m.UnitPrice });
         c.Parameters.Add(new SqlParameter("@Expiry", SqlDbType.Date) { Value = (object)m.ExpiryDate?.Date ?? DBNull.Value });
+        c.Parameters.AddWithValue("@Taxable", m.IsTaxable);
     }
 
     private static Medicine Read(SqlDataReader r)
@@ -316,7 +319,8 @@ VALUES (@C, @M, @Type, @Q, @R, @Notes, @U);", connection, tx);
             CreatedAt = r.GetDateTime(r.GetOrdinal("CreatedAt")),
             UpdatedAt = r.GetDateTime(r.GetOrdinal("UpdatedAt")),
             IsDeleted = r.GetBoolean(r.GetOrdinal("IsDeleted")),
-            SyncStatus = r.GetString(r.GetOrdinal("SyncStatus"))
+            SyncStatus = r.GetString(r.GetOrdinal("SyncStatus")),
+            IsTaxable = r.GetBoolean(r.GetOrdinal("IsTaxable"))
         };
     }
 }

@@ -312,3 +312,34 @@ Bills:
 RESPONSIVE
 - Summary cards wrap to 2 per row on smaller widths, the create-bill totals card moves below the items, the payment panel becomes full width, and tables scroll sideways if needed.
 ```
+
+---
+
+## 8. Tax on bills (added by `VetCare_Tax_Feature.md`)
+
+Each clinic chooses a tax mode in **Clinic settings → Tax**: **No tax** (default), **Tax added on top** or **Tax included in prices**.
+
+### New fields
+| Table | Field | Type | Notes |
+|---|---|---|---|
+| Bill | SubtotalAmount | DECIMAL(10,2) | Total before tax (with tax included in prices: total − tax) |
+| Bill | TaxAmount | DECIMAL(10,2) | ₱0.00 when tax is off |
+| Bill | TaxMode | VARCHAR(10) | None, Added, Included. **Copied when the bill is created** |
+| Bill | TaxRate | DECIMAL(5,2) | e.g. 12.00. **Copied when the bill is created** |
+| Bill | TotalAmount | DECIMAL(10,2) | *Existing.* Now means **what the owner pays** (subtotal + tax when added on top) |
+| BillItem | IsTaxable | BIT | Copied from the medicine; chosen for consultation and service lines |
+
+Old bills were set to SubtotalAmount = TotalAmount, TaxAmount = 0, TaxMode = None (migration `016_tax.sql`).
+
+### Screens
+- **Create bill:** a **Tax** checkbox column (only when the clinic charges tax). Consultation and service rows can be changed; new services are taxable, and the consultation follows "Consultation fee is taxable". Medicine and vaccine rows follow the Pharmacy "Taxable" switch and are locked.
+- **Totals card:** added on top → Subtotal, VAT (12%), Total; included → Total and "Includes VAT ₱…"; no tax → Total only. A small note says "Tax is calculated automatically."
+- **Bill details:** the balance box shows the same Subtotal / Tax / Total lines; non-taxable items are marked "· no tax". The add/edit service panel has a **Taxable** switch on taxed bills.
+- **Receipt:** the clinic's **TIN** under its contact no. (when set), Subtotal and VAT lines, and a breakdown: Taxable sales, Tax amount, Non-taxable sales. With no tax the receipt looks as before.
+
+### Rules
+1. Tax is always calculated by the system (`Helpers/TaxHelper.cs` for the screens, `VisitCharges.RecomputeAsync` in SQL, the same formula). Tax is rounded to 2 decimals once per bill.
+2. A bill keeps the mode and rate it was created with; later setting changes don't touch it.
+3. Items added to an unpaid bill later (a dispensed medicine, a vaccine, a service) use the **bill's** mode and rate.
+4. Paid bills stay locked, including their tax. Payments work as before against the full total.
+5. Void bills are not counted in the Sales & tax summary report.

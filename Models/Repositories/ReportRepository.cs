@@ -720,6 +720,59 @@ WHERE b.ClinicID = @C AND b.IsDeleted = 0 AND i.IsDeleted = 0 AND b.Status <> 'V
         };
     }
 
+    /// <summary>
+    /// D5 (Tax feature, report #18): sales and the tax on them, from each bill's saved subtotal, tax and total
+    /// (rule 6: voided bills are left out; rule 11: this clinic only).
+    /// </summary>
+    public async Task<ReportResult> SalesTaxSummaryAsync(int clinicId, ReportFilters f)
+    {
+        var rows = await QueryAsync(@"
+SELECT b.BillDate, b.TaxMode, b.TaxAmount, b.SubtotalAmount, b.TotalAmount,
+       ISNULL(SUM(i.Subtotal), 0), ISNULL(SUM(CASE WHEN i.IsTaxable = 1 THEN i.Subtotal ELSE 0 END), 0)
+FROM Bill b LEFT JOIN BillItem i ON i.BillID = b.BillID AND i.IsDeleted = 0
+WHERE b.ClinicID = @C AND b.IsDeleted = 0 AND b.Status <> 'Void' AND b.BillDate >= @From AND b.BillDate < @ToEnd
+GROUP BY b.BillID, b.BillDate, b.TaxMode, b.TaxAmount, b.SubtotalAmount, b.TotalAmount;", Params(clinicId, f),
+            r =>
+            {
+                string mode = Text(r, 1) ?? TaxModes.None;
+                var t = TaxHelper.FromTotals(r.GetDecimal(5), r.GetDecimal(6), mode == TaxModes.None ? 0m : r.GetDecimal(2), mode);
+                return (Date: r.GetDateTime(0), Subtotal: r.GetDecimal(3), Tax: r.GetDecimal(2), Total: r.GetDecimal(4), Taxable: t.TaxableSales, NonTaxable: t.NonTaxableSales);
+            });
+        var buckets = Buckets(f.From, f.To);
+        var table = buckets.Select(b =>
+        {
+            var set = rows.Where(x => BucketOf(x.Date, f.From, f.To) == b.Start).ToList();
+            return new object[] { b.Start, set.Count, set.Sum(x => x.Subtotal), set.Sum(x => x.Tax), set.Sum(x => x.Total) };
+        }).Where(r => (int)r[1] > 0).OrderByDescending(r => (DateTime)r[0]).ToList();
+        decimal total = rows.Sum(x => x.Total), tax = rows.Sum(x => x.Tax), taxable = rows.Sum(x => x.Taxable), nonTaxable = rows.Sum(x => x.NonTaxable);
+        return new ReportResult
+        {
+            Note = "Based on bills created in this period, excluding voided bills.",
+            Cards = new[]
+            {
+                new ReportCard("Total sales", Peso(total), Num(rows.Count) + (rows.Count == 1 ? " bill" : " bills"), "receipt", "Mint", "CompletedText"),
+                new ReportCard("Taxable sales", Peso(taxable), "Before tax", "trending-up", "Cyan"),
+                new ReportCard("Tax amount", Peso(tax), null, "percent", "PaleBlue"),
+                new ReportCard("Non-taxable sales", Peso(nonTaxable), null, "circle-dollar-sign", "WarningBox", "ConsultText")
+            },
+            Chart = new ReportChart("Sales per " + (Monthly(f) ? "month" : "day"), ChartKind.StackedBar, buckets.Select(b => b.Label).ToList(), new[]
+            {
+                new ReportSeries("Subtotal", buckets.Select(b => (double)rows.Where(x => BucketOf(x.Date, f.From, f.To) == b.Start).Sum(x => x.Subtotal)).ToList()),
+                new ReportSeries("Tax", buckets.Select(b => (double)rows.Where(x => BucketOf(x.Date, f.From, f.To) == b.Start).Sum(x => x.Tax)).ToList())
+            }, Money: true),
+            SideChart = new ReportChart("Taxable and non-taxable sales", ChartKind.Donut, new List<string> { "Taxable", "Non-taxable" },
+                new[] { new ReportSeries("Sales", new List<double> { (double)taxable, (double)nonTaxable }) }, Money: true),
+            TableTitle = Monthly(f) ? "Monthly breakdown" : "Daily breakdown",
+            Columns = new[]
+            {
+                new ReportColumn(Monthly(f) ? "Month" : "Date", ColumnKind.Date, 120), new ReportColumn("No. of bills", ColumnKind.Number, 100),
+                new ReportColumn("Subtotal", ColumnKind.Money, 130), new ReportColumn("Tax", ColumnKind.Money, 120), new ReportColumn("Total", ColumnKind.Money, 130)
+            },
+            Rows = table,
+            Total = new object[] { "TOTAL", rows.Count, rows.Sum(x => x.Subtotal), tax, total }
+        };
+    }
+
     /// <summary>D3: Unpaid and Partial bills with their age (0–7, 8–30, 31+ days) — as of today.</summary>
     public async Task<ReportResult> OutstandingAsync(int clinicId, ReportFilters f, DateTime today)
     {

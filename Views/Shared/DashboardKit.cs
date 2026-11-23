@@ -128,7 +128,7 @@ public static class DashboardKit
 
     // Stat cards -------------------------------------------------------------------------------------------------------
 
-    /// <summary>Icon circle, big number, gray label and an optional comparison line; the whole card opens the module.</summary>
+    /// <summary>Icon circle on the left; big number, gray label and an optional comparison line on the right; the whole card opens the module.</summary>
     public static View StatCard(string icon, string circleKey, string iconColorKey, string value, string label,
         string sub = null, string subColorKey = "Muted", Action onTap = null)
     {
@@ -139,12 +139,12 @@ public static class DashboardKit
             VerticalOptions = LayoutOptions.Center,
             Children =
             {
-                new Label { Text = value, FontFamily = "NunitoExtraBold", FontSize = (value?.Length ?? 0) > 11 ? 20 : (value?.Length ?? 0) > 8 ? 22 : 26, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.NoWrap },
-                new Label { Text = label, FontSize = 14, TextColor = ThemeResources.Color("BodyText"), LineBreakMode = LineBreakMode.WordWrap }
+                new Label { Text = value, FontFamily = "NunitoExtraBold", FontSize = (value?.Length ?? 0) > 11 ? 20 : (value?.Length ?? 0) > 8 ? 22 : 26, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.NoWrap, HorizontalTextAlignment = TextAlignment.End },
+                new Label { Text = label, FontSize = 14, TextColor = ThemeResources.Color("BodyText"), LineBreakMode = LineBreakMode.WordWrap, HorizontalTextAlignment = TextAlignment.End }
             }
         };
         if (!string.IsNullOrEmpty(sub))
-            text.Children.Add(new Label { Text = sub, FontSize = 12.5, FontFamily = "DMSansMedium", TextColor = ThemeResources.Color(subColorKey), LineBreakMode = LineBreakMode.WordWrap, Margin = new Thickness(0, 2, 0, 0) });
+            text.Children.Add(new Label { Text = sub, FontSize = 12.5, FontFamily = "DMSansMedium", TextColor = ThemeResources.Color(subColorKey), LineBreakMode = LineBreakMode.WordWrap, Margin = new Thickness(0, 2, 0, 0), HorizontalTextAlignment = TextAlignment.End });
         grid.Add(text, 1, 0);
         var card = new Border { Style = ThemeResources.Get<Style>("WorkspaceCard"), Padding = new Thickness(18), Content = grid };
         if (onTap != null) Clickable(card, onTap, label);

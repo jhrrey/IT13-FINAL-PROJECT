@@ -13,7 +13,7 @@ public sealed class UserRepository
 {
     private const string SelectColumns = @"
 u.UserID, u.ClinicID, u.RoleID, r.RoleName, u.FirstName, u.LastName, u.Username, u.PasswordHash,
-u.Email, u.ContactNo, u.Status, u.CreatedAt, u.UpdatedAt, u.IsDeleted, u.SyncStatus, u.LastLoginAt, u.MustChangePassword,
+u.Email, u.ContactNo, u.Status, u.CreatedAt, u.UpdatedAt, u.IsDeleted, u.SyncStatus, u.LastLoginAt, u.MustChangePassword, u.FailedLogins, u.LockedUntil,
 c.ClinicName, CASE WHEN c.IsDeleted = 1 THEN 'Rejected' ELSE c.Status END AS ClinicStatus";
 
     private const string FromJoins = @"
@@ -252,25 +252,65 @@ WHERE UserID = @UserID AND IsDeleted = 0;";
     }
 
     /// <param name="mustChange">True for a temporary password (reset by someone else): the user sets their own at the next sign-in.</param>
-    public async Task UpdatePasswordAsync(int userId, string passwordHash, bool mustChange = false)
+    /// <param name="audit">Audit Trail rule 2: saved in the same transaction (a reset is Critical).</param>
+    public Task UpdatePasswordAsync(int userId, string passwordHash, bool mustChange = false, AuditEntry audit = null) =>
+        ExecuteWithAuditAsync(@"
+UPDATE [User] SET PasswordHash = @PasswordHash, MustChangePassword = @MustChange, FailedLogins = 0, LockedUntil = NULL,
+       UpdatedAt = SYSUTCDATETIME(), SyncStatus = @SyncStatus
+WHERE UserID = @UserID AND IsDeleted = 0;", p =>
+        {
+            p.AddWithValue("@UserID", userId);
+            p.AddWithValue("@PasswordHash", passwordHash);
+            p.AddWithValue("@MustChange", mustChange);
+            p.AddWithValue("@SyncStatus", SyncStatuses.Synced);
+        }, audit);
+
+    /// <summary>Runs one write and, when given, its audit entry in a single transaction.</summary>
+    private static async Task ExecuteWithAuditAsync(string sql, Action<SqlParameterCollection> parameters, AuditEntry audit)
+    {
+        await using var connection = await Database.OpenAsync();
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync();
+        try
+        {
+            await using (var command = new SqlCommand(sql, connection, tx))
+            {
+                parameters(command.Parameters);
+                await command.ExecuteNonQueryAsync();
+            }
+            if (audit != null) await AuditRepository.InsertAsync(audit, connection, tx);
+            await tx.CommitAsync();
+        }
+        catch
+        {
+            await tx.RollbackAsync();
+            throw;
+        }
+    }
+
+    // Login lockout (System settings: Security.MaxFailedLogins, Security.LockMinutes) ---------------
+
+    /// <summary>Counts a wrong password; at <paramref name="maxFailed"/> in a row the account is locked. Returns the new count and lock.</summary>
+    public async Task<(int Failed, DateTime? LockedUntil)> RecordFailedLoginAsync(int userId, int maxFailed, int lockMinutes)
     {
         const string sql = @"
-UPDATE [User] SET PasswordHash = @PasswordHash, MustChangePassword = @MustChange, UpdatedAt = SYSUTCDATETIME(), SyncStatus = @SyncStatus
-WHERE UserID = @UserID AND IsDeleted = 0;";
-
+UPDATE [User] SET FailedLogins = FailedLogins + 1,
+       LockedUntil = CASE WHEN FailedLogins + 1 >= @Max THEN DATEADD(minute, @Minutes, GETDATE()) ELSE LockedUntil END
+WHERE UserID = @U;
+SELECT FailedLogins, LockedUntil FROM [User] WHERE UserID = @U;";
         await using var connection = await Database.OpenAsync();
         await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@UserID", userId);
-        command.Parameters.AddWithValue("@PasswordHash", passwordHash);
-        command.Parameters.AddWithValue("@MustChange", mustChange);
-        command.Parameters.AddWithValue("@SyncStatus", SyncStatuses.Synced);
-        await command.ExecuteNonQueryAsync();
+        command.Parameters.AddWithValue("@U", userId);
+        command.Parameters.AddWithValue("@Max", maxFailed);
+        command.Parameters.AddWithValue("@Minutes", lockMinutes);
+        await using var reader = await command.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        return (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetDateTime(1));
     }
 
     /// <summary>Stamps LastLoginAt (UTC) after a successful sign-in.</summary>
     public async Task RecordLoginAsync(int userId)
     {
-        const string sql = "UPDATE [User] SET LastLoginAt = SYSUTCDATETIME() WHERE UserID = @UserID;";
+        const string sql = "UPDATE [User] SET LastLoginAt = SYSUTCDATETIME(), FailedLogins = 0, LockedUntil = NULL WHERE UserID = @UserID;";
         await using var connection = await Database.OpenAsync();
         await using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@UserID", userId);
@@ -323,19 +363,16 @@ ORDER BY c.ClinicName;";
     }
 
     /// <summary>Activates or deactivates (users are never deleted, rule 6).</summary>
-    public async Task SetStatusAsync(int userId, string status)
-    {
-        const string sql = @"
+    /// <param name="audit">Audit Trail rule 2: saved in the same transaction (deactivating is Critical).</param>
+    public Task SetStatusAsync(int userId, string status, AuditEntry audit = null) =>
+        ExecuteWithAuditAsync(@"
 UPDATE [User] SET Status = @Status, UpdatedAt = SYSUTCDATETIME(), SyncStatus = @SyncStatus
-WHERE UserID = @UserID AND IsDeleted = 0;";
-
-        await using var connection = await Database.OpenAsync();
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@UserID", userId);
-        command.Parameters.AddWithValue("@Status", status);
-        command.Parameters.AddWithValue("@SyncStatus", SyncStatuses.Synced);
-        await command.ExecuteNonQueryAsync();
-    }
+WHERE UserID = @UserID AND IsDeleted = 0;", p =>
+        {
+            p.AddWithValue("@UserID", userId);
+            p.AddWithValue("@Status", status);
+            p.AddWithValue("@SyncStatus", SyncStatuses.Synced);
+        }, audit);
 
     // Super Admin (first-time setup) -----------------------------------------------------
 
@@ -481,6 +518,8 @@ END";
             SyncStatus = Text("SyncStatus"),
             LastLoginAt = reader.IsDBNull(reader.GetOrdinal("LastLoginAt")) ? null : reader.GetDateTime(reader.GetOrdinal("LastLoginAt")),
             MustChangePassword = reader.GetBoolean(reader.GetOrdinal("MustChangePassword")),
+            FailedLogins = reader.GetInt32(reader.GetOrdinal("FailedLogins")),
+            LockedUntil = reader.IsDBNull(reader.GetOrdinal("LockedUntil")) ? null : reader.GetDateTime(reader.GetOrdinal("LockedUntil")),
             ClinicName = Text("ClinicName"),
             ClinicStatus = Text("ClinicStatus")
         };

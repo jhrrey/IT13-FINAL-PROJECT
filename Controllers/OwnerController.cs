@@ -82,6 +82,8 @@ public sealed class OwnerController
         owner.ClinicId = ClinicId;
         owner.SyncStatus = SyncStatuses.Synced;
         await _owners.InsertAsync(owner);
+        await AuditLogger.LogAsync(_session, AuditModules.Owner, AuditActions.Create, "Registered owner " + owner.FullName + ".",
+            AuditSeverity.Info, "Owner", owner.OwnerId == 0 ? null : owner.OwnerId, owner.FullName);
         return OperationResult.Success(owner.FullName + " was added.");
     }
 
@@ -93,6 +95,16 @@ public sealed class OwnerController
 
         owner.ClinicId = ClinicId;
         await _owners.UpdateAsync(owner);
+        var (oldJson, newJson) = AuditLogger.Changes(
+            ("First name", existing.FirstName, owner.FirstName),
+            ("Last name", existing.LastName, owner.LastName),
+            ("Contact no.", existing.ContactNo, owner.ContactNo),
+            ("Email", existing.Email, owner.Email),
+            ("Address", existing.Address, owner.Address));
+        if (oldJson != null)
+            await AuditLogger.LogAsync(_session, AuditModules.Owner, AuditActions.Update,
+                "Edited owner " + owner.FullName + " (" + AuditLogger.ChangedList(newJson) + ").", AuditSeverity.Important,
+                "Owner", owner.OwnerId, owner.FullName, oldJson, newJson);
         return OperationResult.Success(owner.FullName + " was updated.");
     }
 
@@ -107,6 +119,8 @@ public sealed class OwnerController
             return OperationResult.Fail("This owner has an unpaid bill or an upcoming appointment. Settle these first.");
 
         await _owners.ArchiveAsync(ClinicId, ownerId);                          // rule 6
+        await AuditLogger.LogAsync(_session, AuditModules.Owner, AuditActions.Archive, "Archived owner " + existing.FullName + ".",
+            AuditSeverity.Important, "Owner", ownerId, existing.FullName);
         return OperationResult.Success(existing.FullName + " was archived.");
     }
 

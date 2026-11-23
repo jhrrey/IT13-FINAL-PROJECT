@@ -103,6 +103,7 @@ public sealed class BillingRepository
 {
     private const string BillColumns = @"
 b.BillID, b.ClinicID, b.AppointmentID, b.OwnerID, b.CashierID, b.BillNo, b.TotalAmount, b.Status, b.BillDate, b.Remarks, b.SyncStatus,
+b.SubtotalAmount, b.TaxAmount, b.TaxMode, b.TaxRate,
 (SELECT ISNULL(SUM(pm.AmountPaid), 0) FROM Payment pm WHERE pm.BillID = b.BillID AND pm.IsDeleted = 0) AS Paid,
 o.FirstName AS OwnerFirst, o.LastName AS OwnerLast, o.ContactNo,
 p.PetID, p.PetName, p.Species, p.Breed,
@@ -209,18 +210,18 @@ WHERE a.AppointmentID = @A AND a.ClinicID = @ClinicID AND a.IsDeleted = 0;
         };
         await r.NextResultAsync();
         while (await r.ReadAsync())
-            draft.FixedItems.Add(new BillItem { MedicineId = r.GetInt32(0), ItemType = r.GetString(1), Description = r.GetString(2), Quantity = r.GetInt32(3), UnitPrice = r.GetDecimal(4) });
+            draft.FixedItems.Add(new BillItem { MedicineId = r.GetInt32(0), ItemType = r.GetString(1), Description = r.GetString(2), Quantity = r.GetInt32(3), UnitPrice = r.GetDecimal(4), IsTaxable = r.GetBoolean(5) });
         return draft;
     }
 
     /// <summary>Rule 6: the visit's vaccines and dispensed medicines, priced from the stock list.</summary>
     private const string FixedItemsSql = @"
 SELECT m.MedicineID AS MedicineID, 'Vaccine' AS ItemType, LEFT(m.MedicineName + ' – Dose ' + CAST(x.DoseNo AS varchar(5)), 100) AS Description,
-       1 AS Quantity, m.UnitPrice AS UnitPrice
+       1 AS Quantity, m.UnitPrice AS UnitPrice, m.IsTaxable AS IsTaxable
 FROM Vaccination x JOIN MedicalRecord r ON r.RecordID = x.RecordID JOIN Medicine m ON m.MedicineID = x.MedicineID
 WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0
 UNION ALL
-SELECT m.MedicineID, 'Medicine', LEFT(m.MedicineName + ' × ' + CAST(x.Quantity AS varchar(10)) + ' ' + m.Unit, 100), x.Quantity, m.UnitPrice
+SELECT m.MedicineID, 'Medicine', LEFT(m.MedicineName + ' × ' + CAST(x.Quantity AS varchar(10)) + ' ' + m.Unit, 100), x.Quantity, m.UnitPrice, m.IsTaxable
 FROM Prescription x JOIN MedicalRecord r ON r.RecordID = x.RecordID JOIN Medicine m ON m.MedicineID = x.MedicineID
 WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.IsDispensed = 1";
 
@@ -231,7 +232,9 @@ WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.IsDispe
     /// gets the next BillNo of the year; saves the consultation / service items given and the vaccine and medicine
     /// items read from the database (so the bill matches the stock used); then the total.
     /// </summary>
-    public async Task<(CreateBillResult Result, int BillId)> CreateAsync(int clinicId, int appointmentId, IReadOnlyList<BillItem> editableItems, int userId, DateTime now)
+    /// <param name="taxMode">Tax rule 2: the clinic's tax mode and rate now, copied onto the bill so later setting changes don't touch it.</param>
+    public async Task<(CreateBillResult Result, int BillId)> CreateAsync(int clinicId, int appointmentId, IReadOnlyList<BillItem> editableItems, int userId, DateTime now,
+        string taxMode = TaxModes.None, decimal taxRate = 0m)
     {
         await using var connection = await Database.OpenAsync();
         await using var tx = (SqlTransaction)await connection.BeginTransactionAsync();
@@ -268,10 +271,12 @@ FROM Bill WITH (UPDLOCK, HOLDLOCK) WHERE ClinicID = @C AND BillNo LIKE @Like;", 
 
             int billId;
             await using (var c = new SqlCommand(@"
-INSERT INTO Bill (ClinicID, AppointmentID, OwnerID, CashierID, BillNo, TotalAmount, Status, BillDate, SyncStatus)
-VALUES (@C, @A, @O, @U, @No, 0, 'Unpaid', GETDATE(), 'Synced');
+INSERT INTO Bill (ClinicID, AppointmentID, OwnerID, CashierID, BillNo, TotalAmount, SubtotalAmount, TaxAmount, TaxMode, TaxRate, Status, BillDate, SyncStatus)
+VALUES (@C, @A, @O, @U, @No, 0, 0, 0, @Mode, @Rate, 'Unpaid', GETDATE(), 'Synced');
 SELECT CAST(SCOPE_IDENTITY() AS int);", connection, tx))
             {
+                c.Parameters.AddWithValue("@Mode", TaxModes.All.Contains(taxMode) ? taxMode : TaxModes.None);
+                c.Parameters.Add(new SqlParameter("@Rate", SqlDbType.Decimal) { Precision = 5, Scale = 2, Value = taxMode == TaxModes.None ? 0m : Math.Clamp(taxRate, 0m, 30m) });
                 c.Parameters.AddWithValue("@C", clinicId);
                 c.Parameters.AddWithValue("@A", appointmentId);
                 c.Parameters.AddWithValue("@O", ownerId);
@@ -282,8 +287,8 @@ SELECT CAST(SCOPE_IDENTITY() AS int);", connection, tx))
 
             foreach (var item in editableItems) await InsertItemAsync(connection, tx, billId, item);
             await using (var c = new SqlCommand(@"
-INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal)
-SELECT @B, x.MedicineID, x.ItemType, x.Description, x.Quantity, x.UnitPrice, x.Quantity * x.UnitPrice
+INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal, IsTaxable)
+SELECT @B, x.MedicineID, x.ItemType, x.Description, x.Quantity, x.UnitPrice, x.Quantity * x.UnitPrice, x.IsTaxable
 FROM (" + FixedItemsSql + @") x;", connection, tx))
             {
                 c.Parameters.AddWithValue("@B", billId);
@@ -304,9 +309,10 @@ FROM (" + FixedItemsSql + @") x;", connection, tx))
     private static async Task InsertItemAsync(SqlConnection connection, SqlTransaction tx, int billId, BillItem item)
     {
         await using var c = new SqlCommand(@"
-INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal)
-VALUES (@B, NULL, @Type, @D, @Q, @P, @S);", connection, tx);
+INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal, IsTaxable)
+VALUES (@B, NULL, @Type, @D, @Q, @P, @S, @Taxable);", connection, tx);
         c.Parameters.AddWithValue("@B", billId);
+        c.Parameters.AddWithValue("@Taxable", item.IsTaxable);
         c.Parameters.AddWithValue("@Type", item.ItemType);
         c.Parameters.AddWithValue("@D", item.Description);
         c.Parameters.AddWithValue("@Q", item.Quantity);
@@ -361,7 +367,7 @@ SELECT COUNT(*) " + BillJoins + " WHERE " + where + ";";
     public async Task<Bill> GetByIdAsync(int clinicId, int billId)
     {
         string sql = "SELECT " + BillColumns + BillJoins + @" WHERE b.BillID = @ID AND b.ClinicID = @ClinicID AND b.IsDeleted = 0;
-SELECT BillItemID, BillID, MedicineID, ItemType, Description, Quantity, UnitPrice FROM BillItem
+SELECT BillItemID, BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, IsTaxable FROM BillItem
 WHERE BillID = @ID AND IsDeleted = 0
 ORDER BY CASE ItemType WHEN 'Consultation' THEN 0 WHEN 'Vaccine' THEN 1 WHEN 'Medicine' THEN 2 ELSE 3 END, BillItemID;
 " + PaymentSelect + " WHERE pm.BillID = @ID AND pm.IsDeleted = 0 ORDER BY pm.PaymentDate, pm.PaymentID;";
@@ -384,7 +390,8 @@ ORDER BY CASE ItemType WHEN 'Consultation' THEN 0 WHEN 'Vaccine' THEN 1 WHEN 'Me
                 ItemType = r.IsDBNull(3) ? BillItemTypes.Service : r.GetString(3),
                 Description = r.IsDBNull(4) ? string.Empty : r.GetString(4),
                 Quantity = r.GetInt32(5),
-                UnitPrice = r.GetDecimal(6)
+                UnitPrice = r.GetDecimal(6),
+                IsTaxable = r.GetBoolean(7)
             });
         await r.NextResultAsync();
         var payments = new List<Payment>();
@@ -499,9 +506,10 @@ SELECT COUNT(*), ISNULL(SUM(pm.AmountPaid), 0) " + PaymentFrom + " WHERE " + whe
         ChangeUnpaidBillAsync(clinicId, billId, async (connection, tx) =>
         {
             await using var c = new SqlCommand(@"
-UPDATE BillItem SET Description = @D, Quantity = @Q, UnitPrice = @P, Subtotal = @S, UpdatedAt = SYSDATETIME()
+UPDATE BillItem SET Description = @D, Quantity = @Q, UnitPrice = @P, Subtotal = @S, IsTaxable = @Taxable, UpdatedAt = SYSDATETIME()
 WHERE BillItemID = @ID AND BillID = @B AND IsDeleted = 0 AND ItemType IN ('Consultation', 'Service');", connection, tx);
             c.Parameters.AddWithValue("@ID", item.BillItemId);
+            c.Parameters.AddWithValue("@Taxable", item.IsTaxable);
             c.Parameters.AddWithValue("@B", billId);
             c.Parameters.AddWithValue("@D", item.Description);
             c.Parameters.AddWithValue("@Q", item.Quantity);
@@ -597,7 +605,8 @@ VALUES (@B, @U, @Amount, @Method, @Ref, GETDATE(), 'Synced');", connection, tx))
     }
 
     /// <summary>Rule 14: void an Unpaid bill with no payments; the reason goes to Remarks. Kept, never deleted.</summary>
-    public async Task<BillChangeResult> VoidAsync(int clinicId, int billId, string reason)
+    /// <param name="audit">Audit Trail rule 2: saved in the same transaction as the void (both or neither).</param>
+    public async Task<BillChangeResult> VoidAsync(int clinicId, int billId, string reason, AuditEntry audit = null)
     {
         const string sql = @"
 UPDATE Bill SET Status = 'Void', Remarks = @Reason, UpdatedAt = SYSDATETIME()
@@ -605,11 +614,23 @@ WHERE BillID = @B AND ClinicID = @C AND IsDeleted = 0 AND Status = 'Unpaid'
   AND NOT EXISTS (SELECT 1 FROM Payment WHERE BillID = @B AND IsDeleted = 0);
 SELECT @@ROWCOUNT;";
         await using var connection = await Database.OpenAsync();
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@B", billId);
-        command.Parameters.AddWithValue("@C", clinicId);
-        command.Parameters.AddWithValue("@Reason", string.IsNullOrWhiteSpace(reason) ? DBNull.Value : reason.Trim());
-        return (int)await command.ExecuteScalarAsync() > 0 ? BillChangeResult.Saved : BillChangeResult.Locked;
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync();
+        try
+        {
+            await using var command = new SqlCommand(sql, connection, tx);
+            command.Parameters.AddWithValue("@B", billId);
+            command.Parameters.AddWithValue("@C", clinicId);
+            command.Parameters.AddWithValue("@Reason", string.IsNullOrWhiteSpace(reason) ? DBNull.Value : reason.Trim());
+            bool voided = (int)await command.ExecuteScalarAsync() > 0;
+            if (voided && audit != null) await AuditRepository.InsertAsync(audit, connection, tx);
+            await tx.CommitAsync();
+            return voided ? BillChangeResult.Saved : BillChangeResult.Locked;
+        }
+        catch
+        {
+            await tx.RollbackAsync();
+            throw;
+        }
     }
 
     // Owner module --------------------------------------------------------------------------------------------------------
@@ -663,6 +684,10 @@ SELECT @@ROWCOUNT;";
             BillDate = r.IsDBNull(r.GetOrdinal("BillDate")) ? DateTime.MinValue : r.GetDateTime(r.GetOrdinal("BillDate")),
             Remarks = Text("Remarks"),
             SyncStatus = Text("SyncStatus"),
+            SubtotalAmount = r.GetDecimal(r.GetOrdinal("SubtotalAmount")),
+            TaxAmount = r.GetDecimal(r.GetOrdinal("TaxAmount")),
+            TaxMode = Text("TaxMode") ?? TaxModes.None,
+            TaxRate = r.GetDecimal(r.GetOrdinal("TaxRate")),
             Paid = r.GetDecimal(r.GetOrdinal("Paid")),
             OwnerName = PersonName.Join(Text("OwnerFirst"), Text("OwnerLast")),
             OwnerContactNo = Text("ContactNo"),

@@ -164,6 +164,7 @@ public sealed class MedicalRecordController
                 ? "This visit is no longer in consultation with you, so it can’t be completed here."
                 : "This visit is no longer in consultation with you, so the record can’t be saved.");
         record.RecordId = recordId;
+        await LogRecordSaveAsync(existing, record, prescriptions, vaccinations, complete);
         return OperationResult.Success(complete ? "Visit completed." : "Saved.");
     }
 
@@ -176,7 +177,39 @@ public sealed class MedicalRecordController
         string text = note?.Trim();
         if (string.IsNullOrEmpty(text)) return OperationResult.Invalid(new Dictionary<string, string> { [NoteField] = "Required" });
         await _records.AddNoteAsync(recordId, UserId, text);
+        // Rule 6: the note's text stays in the record, not in the audit trail.
+        await AuditLogger.LogAsync(_session, AuditModules.MedicalRecord, AuditActions.Update,
+            "Added a note to " + record.PetName + "'s record.", AuditSeverity.Important, "MedicalRecord", recordId, RecordLabel(record),
+            newValues: AuditLogger.FieldNamesOnly(new[] { "Note" }));
         return OperationResult.Success("Note added.");
+    }
+
+    // Audit trail (rule 6: field names only, never the medical text) ---------------------------
+
+    private static string RecordLabel(MedicalRecord r) => (r.PetName ?? "Pet") + " · " + r.RecordDate.ToString("MMM d, yyyy");
+
+    private async Task LogRecordSaveAsync(MedicalRecord before, MedicalRecord after, IReadOnlyList<RecordPrescription> prescriptions,
+        IReadOnlyList<RecordVaccination> vaccinations, bool complete)
+    {
+        after.PetName ??= before?.PetName;
+        if (after.RecordDate == default) after.RecordDate = before?.RecordDate ?? DateTime.Today;
+        var changed = new List<string>();
+        if (before == null || before.Weight != after.Weight) changed.Add("Weight");
+        if (before == null || before.Temperature != after.Temperature) changed.Add("Temperature");
+        if (before == null || before.Diagnosis?.Trim() != after.Diagnosis?.Trim()) changed.Add("Diagnosis");
+        if (before == null || before.Treatment?.Trim() != after.Treatment?.Trim()) changed.Add("Treatment");
+        if (before == null || before.Notes?.Trim() != after.Notes?.Trim()) changed.Add("Notes");
+        if (before == null ? prescriptions?.Count > 0 : prescriptions?.Count != before.PrescriptionCount) changed.Add("Prescriptions");
+        if (before == null ? vaccinations?.Count > 0 : vaccinations?.Count != before.VaccinationCount) changed.Add("Vaccinations");
+        if (before != null && changed.Count == 0 && !complete) return;
+
+        string pet = after.PetName ?? "the pet";
+        string summary = before == null ? "Created the medical record for " + pet + (complete ? " and completed the visit." : ".")
+            : complete && before.IsDraft ? "Completed the visit and saved the medical record for " + pet + "."
+            : "Edited the medical record for " + pet + (changed.Count > 0 ? " (" + string.Join(", ", changed).ToLowerInvariant() + ")." : ".");
+        await AuditLogger.LogAsync(_session, AuditModules.MedicalRecord, before == null ? AuditActions.Create : AuditActions.Update, summary,
+            before == null ? AuditSeverity.Info : AuditSeverity.Important, "MedicalRecord", after.RecordId, RecordLabel(after),
+            newValues: AuditLogger.FieldNamesOnly(changed));
     }
 
     // Validation (rules 5, 6, 8, 9) ---------------------------------------------------------------------
@@ -591,6 +624,8 @@ public sealed class MedicalRecordController
             string path = Path.Combine(FileSystem.CacheDirectory, "VetCare-medical-record-" + recordId + ".html");
             await File.WriteAllTextAsync(path, html);
             await Launcher.Default.OpenAsync(new OpenFileRequest("Medical record", new ReadOnlyFile(path)));
+            await AuditLogger.LogAsync(_session, AuditModules.MedicalRecord, AuditActions.Print,
+                "Printed the medical record of " + details.Record.PetName + ".", AuditSeverity.Info, "MedicalRecord", recordId, RecordLabel(details.Record));
         }
         catch (SqlException)
         {

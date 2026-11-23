@@ -131,9 +131,22 @@ public sealed class AppointmentController
         a.CreatedBy = _session.UserId;
         a.Status = AppointmentStatuses.Scheduled;
         a.SyncStatus = SyncStatuses.Synced;
-        var (result, _) = await _appointments.InsertAsync(a, exactTimeOnly: false);        // rule 4
-        return result == SlotWriteResult.SlotTaken ? SlotTaken() : OperationResult.Success("Appointment booked.");
+        var (result, newId) = await _appointments.InsertAsync(a, exactTimeOnly: false);        // rule 4
+        if (result == SlotWriteResult.SlotTaken) return SlotTaken();
+        await LogAppointmentAsync(AuditActions.Create, "Booked " + ApptLabel(a) + (a.IsGuest ? " for guest " + a.GuestOwnerName : "") + ".",
+            AuditSeverity.Info, newId > 0 ? newId : a.AppointmentId, a);
+        return OperationResult.Success("Appointment booked.");
     }
+
+    // Audit trail ------------------------------------------------------------------------------
+
+    private static string ApptLabel(Appointment a) =>
+        (a.PetName ?? a.GuestPetName ?? (a.PetId is int p ? "pet #" + p : "a pet")) + " on " + a.AppointmentDate.ToString("MMM d") + ", " + a.TimeText;
+
+    private Task LogAppointmentAsync(string action, string summary, string severity, int appointmentId, Appointment a,
+        string oldValues = null, string newValues = null) =>
+        AuditLogger.LogAsync(_session, AuditModules.Appointment, action, summary, severity, "Appointment",
+            appointmentId > 0 ? appointmentId : null, ApptLabel(a), oldValues, newValues);
 
     /// <summary>
     /// Section 4.C: books for now and checks in right away. A new client (<paramref name="newOwner"/> and/or
@@ -154,9 +167,16 @@ public sealed class AppointmentController
         a.CheckedInAt = now;
         a.SyncStatus = SyncStatuses.Synced;
         if (newOwner != null) newOwner.ClinicId = ClinicId;
-        var (result, _) = newPet != null
+        var (result, walkInId) = newPet != null
             ? await _appointments.RegisterWalkInAsync(newOwner, newPet, a)
             : await _appointments.InsertAsync(a, exactTimeOnly: true);
+        if (result != SlotWriteResult.SlotTaken)
+        {
+            if (newPet != null) a.PetName ??= newPet.PetName;
+            await LogAppointmentAsync(AuditActions.Create,
+                "Walk-in checked in: " + ApptLabel(a) + (newPet != null ? " (new owner and pet registered)" : "") + ".",
+                AuditSeverity.Info, walkInId > 0 ? walkInId : a.AppointmentId, a);
+        }
         return result == SlotWriteResult.SlotTaken
             ? OperationResult.Invalid(new Dictionary<string, string> { [AppointmentFormData.VetField] = "This vet was just booked at this minute. Pick another vet." })
             : OperationResult.Success(newPet != null ? newPet.PetName + " is checked in. Owner and pet saved to records." : "Walk-in checked in.");
@@ -201,6 +221,13 @@ public sealed class AppointmentController
         if (errors.Count > 0) return OperationResult.Invalid(errors);
 
         var result = await _appointments.CheckInGuestAsync(ClinicId, a.AppointmentId, DateTime.Today, existingOwnerId, owner, existingPetId, pet);
+        if (result == AppointmentRepository.GuestCheckInResult.CheckedIn)
+        {
+            var (oldJson, newJson) = AuditLogger.Changes(("Status", a.Status, AppointmentStatuses.CheckedIn));
+            await LogAppointmentAsync(AuditActions.Update,
+                "Checked in guest " + a.GuestOwnerName + " and saved " + (owner != null ? "a new owner" : "the owner") + (pet != null ? " and pet" : "") + " to records.",
+                AuditSeverity.Info, a.AppointmentId, a, oldJson, newJson);
+        }
         return result switch
         {
             AppointmentRepository.GuestCheckInResult.CheckedIn =>
@@ -228,7 +255,23 @@ public sealed class AppointmentController
         if (moved && a.StartsAt < DateTime.Now) return TimeError("This time has already passed. Pick a later time.");
 
         a.ClinicId = ClinicId;
-        return await _appointments.UpdateAsync(a) switch
+        var saved = await _appointments.UpdateAsync(a);
+        if (saved == SlotWriteResult.Saved)
+        {
+            var (oldJson, newJson) = AuditLogger.Changes(
+                ("Date", existing.AppointmentDate.Date, a.AppointmentDate.Date),
+                ("Time", existing.TimeText, a.TimeText),
+                ("Vet ID", existing.VetId, a.VetId),
+                ("Pet ID", existing.PetId, a.PetId),
+                ("Reason", existing.Reason, a.Reason));
+            if (oldJson != null)
+            {
+                a.PetName ??= existing.PetName;
+                await LogAppointmentAsync(AuditActions.Update, "Edited " + ApptLabel(a) + " (" + AuditLogger.ChangedList(newJson) + ").",
+                    AuditSeverity.Important, a.AppointmentId, a, oldJson, newJson);
+            }
+        }
+        return saved switch
         {
             SlotWriteResult.Saved => OperationResult.Success("Appointment updated."),
             SlotWriteResult.SlotTaken => SlotTaken(),
@@ -245,9 +288,16 @@ public sealed class AppointmentController
         if (existing.Status != AppointmentStatuses.Scheduled) return OperationResult.Fail("Only scheduled appointments can be rescheduled.");
         if (newDate.Date + newTime < DateTime.Now) return TimeError("This time has already passed. Pick a later time.");
 
+        var (oldJson, newJson) = AuditLogger.Changes(
+            ("Date", existing.AppointmentDate.Date, newDate.Date), ("Time", existing.TimeText, TimeSlotHelper.Format(newTime)));
+        string was = existing.AppointmentDate.ToString("MMM d") + ", " + existing.TimeText;
         existing.AppointmentDate = newDate.Date;
         existing.AppointmentTime = newTime;
-        return await _appointments.UpdateAsync(existing) switch
+        var moved = await _appointments.UpdateAsync(existing);
+        if (moved == SlotWriteResult.Saved)
+            await LogAppointmentAsync(AuditActions.Update, "Rescheduled " + ApptLabel(existing) + " (was " + was + ").",
+                AuditSeverity.Important, existing.AppointmentId, existing, oldJson, newJson);
+        return moved switch
         {
             SlotWriteResult.Saved => OperationResult.Success("Appointment moved to " + newDate.ToString("MMM d") + ", " + TimeSlotHelper.Format(newTime) + "."),
             SlotWriteResult.SlotTaken => SlotTaken(),
@@ -310,6 +360,22 @@ public sealed class AppointmentController
     private async Task<OperationResult> ChangeStatusAsync(Appointment a, IReadOnlyCollection<string> from, string to, string success, string cancelReason = null)
     {
         bool changed = await _appointments.SetStatusAsync(ClinicId, a.AppointmentId, from, to, cancelReason);
+        if (changed)
+        {
+            var (oldJson, newJson) = AuditLogger.Changes(("Status", a.Status, to));
+            string summary = to switch
+            {
+                AppointmentStatuses.CheckedIn => "Checked in " + ApptLabel(a) + ".",
+                AppointmentStatuses.InConsultation => "Started the consultation for " + ApptLabel(a) + ".",
+                AppointmentStatuses.Completed => "Completed the visit for " + ApptLabel(a) + ".",
+                AppointmentStatuses.Cancelled => "Cancelled " + ApptLabel(a) + (cancelReason == null ? "." : ". Reason: " + cancelReason),
+                AppointmentStatuses.NoShow => "Marked " + ApptLabel(a) + " as no-show.",
+                _ => "Changed " + ApptLabel(a) + " to " + to + "."
+            };
+            await LogAppointmentAsync(AuditActions.Update, summary,
+                to is AppointmentStatuses.Cancelled or AppointmentStatuses.NoShow ? AuditSeverity.Important : AuditSeverity.Info,
+                a.AppointmentId, a, oldJson, newJson);
+        }
         return changed ? OperationResult.Success(success)
             : OperationResult.Fail("This appointment changed in the meantime (it is now " + a.Status + "). Refresh and try again.");
     }

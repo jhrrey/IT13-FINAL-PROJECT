@@ -85,7 +85,7 @@ public sealed class ClinicController
             errors[ClinicFormView.AdminEmailField] = "An account with this email already exists.";
         if (errors.Count > 0) return OperationResult.Invalid(errors);
 
-        var clinic = new Clinic { ClinicName = data.ClinicName, Address = data.Address, ContactNo = data.ContactNo, Email = data.Email, Status = AccountStatus.Active };
+        var clinic = new Clinic { ClinicName = data.ClinicName, Address = data.Address, ContactNo = data.ContactNo, Email = data.Email, Tin = data.Tin, Status = AccountStatus.Active };
         var admin = new User
         {
             RoleId = RoleIds.Administrator,
@@ -109,8 +109,25 @@ public sealed class ClinicController
                     ex.Message.Contains("UX_User_Email") ? "An account with this email already exists." : "This username is already taken."
             });
         }
+        await AuditLogger.LogAsync(_session, AuditModules.Clinic, AuditActions.Create,
+            "Added clinic " + clinic.ClinicName + " with administrator " + admin.FullName + ".", AuditSeverity.Important,
+            "Clinic", NullIfZero(clinic.ClinicId), clinic.ClinicName, clinicId: NullIfZero(clinic.ClinicId), platform: true);
         return OperationResult.Success(clinic.ClinicName + " was added and is active.");
     }
+
+    private static int? NullIfZero(int id) => id == 0 ? null : id;
+
+    /// <summary>Clinic events are platform events tied to that clinic.</summary>
+    private AuditEntry ClinicAudit(Clinic clinic, string action, string summary, string severity = AuditSeverity.Critical,
+        string oldValues = null, string newValues = null) =>
+        AuditLogger.Build(_session, AuditModules.Clinic, action, summary, severity, "Clinic", clinic.ClinicId, clinic.ClinicName,
+            oldValues, newValues, clinicId: clinic.ClinicId, platform: true);
+
+    private AuditEntry AdminAudit(User admin, string action, string summary, string oldValues = null, string newValues = null) =>
+        AuditLogger.Build(_session, AuditModules.ClinicAdmin, action, summary, AuditSeverity.Critical, "User", admin.UserId, admin.FullName,
+            oldValues, newValues, clinicId: admin.ClinicId, platform: true);
+
+    private static (string Old, string New) StatusChange(string from, string to) => AuditLogger.Changes(("Status", from, to));
 
     public async Task<OperationResult> UpdateClinicAsync(ClinicFormData data)
     {
@@ -122,11 +139,21 @@ public sealed class ClinicController
             errors[ClinicFormView.EmailField] = "This email is already used by another clinic.";
         if (errors.Count > 0) return OperationResult.Invalid(errors);
 
+        var (oldJson, newJson) = AuditLogger.Changes(
+            ("Clinic name", existing.ClinicName, data.ClinicName),
+            ("Address", existing.Address, data.Address),
+            ("Contact no.", existing.ContactNo, data.ContactNo),
+            ("Email", existing.Email, data.Email),
+            ("TIN", string.IsNullOrWhiteSpace(existing.Tin) ? null : existing.Tin, string.IsNullOrWhiteSpace(data.Tin) ? null : data.Tin));
         existing.ClinicName = data.ClinicName;
         existing.Address = data.Address;
         existing.ContactNo = data.ContactNo;
         existing.Email = data.Email;
+        existing.Tin = data.Tin;
         await _clinics.UpdateAsync(existing);
+        if (oldJson != null)
+            await AuditLogger.WriteAsync(ClinicAudit(existing, AuditActions.Update,
+                "Edited clinic details (" + AuditLogger.ChangedList(newJson) + ").", AuditSeverity.Important, oldJson, newJson));
         return OperationResult.Success(existing.ClinicName + " was updated.");
     }
 
@@ -136,7 +163,9 @@ public sealed class ClinicController
         if (!await IsOnlineAsync()) return OperationResult.Fail(OfflineMessage);                         // rule 11
         var clinic = await _clinics.GetByIdAsync(clinicId);
         if (clinic?.Status != AccountStatus.Pending) return OperationResult.Fail("Only pending sign-ups can be approved."); // rule 4
-        if (!await _clinics.ApproveAsync(clinicId, _session.UserId)) return OperationResult.Fail("Only pending sign-ups can be approved.");
+        var (ao, an) = StatusChange(AccountStatus.Pending, AccountStatus.Active);
+        if (!await _clinics.ApproveAsync(clinicId, _session.UserId,
+                ClinicAudit(clinic, AuditActions.Approve, "Approved the sign-up of " + clinic.ClinicName + ".", oldValues: ao, newValues: an))) return OperationResult.Fail("Only pending sign-ups can be approved.");
         return OperationResult.Success(clinic.ClinicName + " is now active.");                         // rule 5
     }
 
@@ -146,7 +175,9 @@ public sealed class ClinicController
         if (string.IsNullOrWhiteSpace(reason)) return ReasonRequired();                                // rule 6
         if (!await IsOnlineAsync()) return OperationResult.Fail(OfflineMessage);
         var clinic = await _clinics.GetByIdAsync(clinicId);
-        if (clinic?.Status != AccountStatus.Pending || !await _clinics.RejectAsync(clinicId, reason.Trim()))
+        if (clinic?.Status != AccountStatus.Pending || !await _clinics.RejectAsync(clinicId, reason.Trim(),
+                ClinicAudit(clinic, AuditActions.Reject, "Rejected the sign-up of " + clinic.ClinicName + ". Reason: " + reason.Trim(),
+                    AuditSeverity.Important, StatusChange(AccountStatus.Pending, AccountStatus.Rejected).Old, StatusChange(AccountStatus.Pending, AccountStatus.Rejected).New)))
             return OperationResult.Fail("Only pending sign-ups can be rejected.");
         return OperationResult.Success(clinic.ClinicName + " was rejected.");
     }
@@ -158,7 +189,9 @@ public sealed class ClinicController
         if (!await IsOnlineAsync()) return OperationResult.Fail(OfflineMessage);
         var clinic = await _clinics.GetByIdAsync(clinicId);
         if (clinic?.Status != AccountStatus.Active) return OperationResult.Fail("Only active clinics can be deactivated.");
-        await _clinics.DeactivateAsync(clinicId, reason.Trim());
+        var (dOld, dNew) = StatusChange(AccountStatus.Active, AccountStatus.Inactive);
+        await _clinics.DeactivateAsync(clinicId, reason.Trim(),
+            ClinicAudit(clinic, AuditActions.Deactivate, "Deactivated " + clinic.ClinicName + ". Reason: " + reason.Trim(), oldValues: dOld, newValues: dNew));
         return OperationResult.Success(clinic.ClinicName + " was deactivated. Its data is kept.");
     }
 
@@ -170,7 +203,9 @@ public sealed class ClinicController
         if (clinic?.Status != AccountStatus.Inactive) return OperationResult.Fail("Only inactive clinics can be activated.");
         if (await _users.CountActiveAdministratorsAsync(clinicId, 0) == 0)                               // rule 8
             return OperationResult.Fail("Add or activate an administrator first.");
-        await _clinics.ActivateAsync(clinicId);
+        var (aOld, aNew) = StatusChange(AccountStatus.Inactive, AccountStatus.Active);
+        await _clinics.ActivateAsync(clinicId,
+            ClinicAudit(clinic, AuditActions.Activate, "Activated " + clinic.ClinicName + " again.", oldValues: aOld, newValues: aNew));
         return OperationResult.Success(clinic.ClinicName + " is active again.");
     }
 
@@ -218,6 +253,9 @@ public sealed class ClinicController
             Status = clinic.Status == AccountStatus.Pending ? AccountStatus.Inactive : data.IsActive ? AccountStatus.Active : AccountStatus.Inactive
         };
         await _users.InsertAsync(admin);
+        await AuditLogger.LogAsync(_session, AuditModules.ClinicAdmin, AuditActions.Create,
+            "Added administrator " + admin.FullName + " (" + admin.Email + ") to " + clinic.ClinicName + ".", AuditSeverity.Info,
+            "User", NullIfZero(admin.UserId), admin.FullName, clinicId: clinicId, platform: true);
         return OperationResult.Success(admin.FullName + " was added as an administrator.");
     }
 
@@ -227,7 +265,8 @@ public sealed class ClinicController
         if (!Allowed || admin.RoleId != RoleIds.Administrator) return (OperationResult.Fail("You can’t reset this password."), null);
         if (!await IsOnlineAsync()) return (OperationResult.Fail("Connect to the internet to reset a password."), null);
         string password = PasswordGenerator.Generate();
-        await _users.UpdatePasswordAsync(admin.UserId, PasswordHasher.Hash(password), mustChange: SettingsCache.GetBool(SettingKeys.ForceChangeAfterReset));
+        await _users.UpdatePasswordAsync(admin.UserId, PasswordHasher.Hash(password), mustChange: SettingsCache.GetBool(SettingKeys.ForceChangeAfterReset),
+            audit: AdminAudit(admin, AuditActions.Reset, "Reset the password of " + admin.FullName + "."));
         return (OperationResult.Success("Password reset for " + admin.FullName + "."), password);
     }
 
@@ -238,7 +277,10 @@ public sealed class ClinicController
         if (!active && clinic?.Status == AccountStatus.Active && admin.IsActive &&
             await _users.CountActiveAdministratorsAsync(admin.ClinicId.Value, admin.UserId) == 0)
             return OperationResult.Fail(clinic.ClinicName + " must keep at least one active Administrator. Add or activate another Administrator first.");
-        await _users.SetStatusAsync(admin.UserId, active ? AccountStatus.Active : AccountStatus.Inactive);
+        var (sOld, sNew) = StatusChange(admin.Status, active ? AccountStatus.Active : AccountStatus.Inactive);
+        await _users.SetStatusAsync(admin.UserId, active ? AccountStatus.Active : AccountStatus.Inactive,
+            AdminAudit(admin, active ? AuditActions.Activate : AuditActions.Deactivate,
+                (active ? "Activated " : "Deactivated ") + admin.FullName + "'s account.", sOld, sNew));
         return OperationResult.Success(admin.FullName + (active ? " was activated." : " was deactivated."));
     }
 
@@ -248,7 +290,10 @@ public sealed class ClinicController
     {
         if (!Allowed) return OperationResult.Fail("Only the Super Admin can change devices here.");
         if (!await IsOnlineAsync()) return OperationResult.Fail(OfflineMessage);
-        await _devices.SetActiveAsync(device.ClinicId, device.DeviceId, isActive);
+        await _devices.SetActiveAsync(device.ClinicId, device.DeviceId, isActive,
+            AuditLogger.Build(_session, AuditModules.Sync, isActive ? AuditActions.Activate : AuditActions.Deactivate,
+                (isActive ? "Turned on " : "Turned off ") + device.DeviceName + ".", AuditSeverity.Critical,
+                "Device", device.DeviceId, device.DeviceName, clinicId: device.ClinicId, platform: true));
         return OperationResult.Success(device.DeviceName + (isActive ? " can sync again." : " can no longer sync or sign in."));
     }
 
@@ -713,6 +758,7 @@ public sealed class ClinicController
             errors[ClinicFormView.ContactField] = "Enter a valid contact number";
         if (!errors.ContainsKey(ClinicFormView.EmailField) && !Validator.IsEmail(d.Email))
             errors[ClinicFormView.EmailField] = "Enter a valid email address";
+        if (SettingController.TinProblem(d.Tin) is string tinProblem) errors[ClinicFormView.TinField] = tinProblem;   // Tax feature
 
         if (adding)
         {

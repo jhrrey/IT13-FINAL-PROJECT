@@ -9,7 +9,7 @@ using VetCare.Views.Shared;
 namespace VetCare.Views.Staff;
 
 /// <summary>One editable bill line as typed (Consultation or Service); the controller validates it.</summary>
-public sealed record BillLineInput(string ItemType, string Description, string Quantity, string UnitPrice);
+public sealed record BillLineInput(string ItemType, string Description, string Quantity, string UnitPrice, bool IsTaxable = true);
 
 /// <summary>
 /// Create bill (section 3.B): the visit summary, the items (consultation fee and services editable; vaccines and
@@ -22,23 +22,38 @@ public sealed class CreateBillPage : ContentView
         public string ItemType;
         public Entry Description, Quantity, Price;
         public Label Subtotal, Error;
+        public CheckMark Taxable;
         public View Row;
     }
 
-    private static readonly TableColumn[] Columns =
-    {
-        new("Type", 125), new("Description", 300), new("Qty", 80), new("Unit price", 120), new("Subtotal", 115), new("", 50)
-    };
+    private readonly TableColumn[] Columns;
+
+    /// <summary>Tax feature: the clinic's tax settings now (copied onto the bill when it is saved).</summary>
+    private readonly string _taxMode;
+    private readonly decimal _taxRate;
+    private readonly string _taxLabel;
+    private bool TaxOn => _taxMode != TaxModes.None;
+
+    // Column positions (the Tax column only shows when the clinic charges tax).
+    private const int TaxColumn = 4;
+    private int SubtotalColumn => TaxOn ? 5 : 4;
+    private int ActionColumn => TaxOn ? 6 : 5;
 
     private readonly BillDraft _draft;
     private readonly List<Line> _lines = new();
     private readonly VerticalStackLayout _rows;
-    private readonly Label _subtotal, _total, _message;
+    private readonly Label _subtotal, _total, _message, _taxAmount, _includes;
     private readonly HoverButton _saveUnpaid, _savePay;
 
-    public CreateBillPage(BillDraft draft)
+    public CreateBillPage(BillDraft draft, string taxMode = TaxModes.None, decimal taxRate = 0m, string taxLabel = "VAT", bool consultationTaxable = true)
     {
         _draft = draft;
+        _taxMode = TaxModes.All.Contains(taxMode) ? taxMode : TaxModes.None;
+        _taxRate = taxRate;
+        _taxLabel = taxLabel;
+        Columns = TaxOn
+            ? new TableColumn[] { new("Type", 125), new("Description", 280), new("Qty", 80), new("Unit price", 120), new("Tax", 64), new("Subtotal", 115), new("", 50) }
+            : new TableColumn[] { new("Type", 125), new("Description", 300), new("Qty", 80), new("Unit price", 120), new("Subtotal", 115), new("", 50) };
 
         var back = new TextLink { Text = "← Bills & payments", FontSize = 14 };
         back.Clicked += (s, e) => BackRequested?.Invoke(this, EventArgs.Empty);
@@ -48,7 +63,7 @@ public sealed class CreateBillPage : ContentView
         var table = new VerticalStackLayout { Children = { PageKit.HeaderRow(Columns), _rows } };
 
         // Fixed items first (from Vaccination and Pharmacy), then the consultation fee.
-        AddEditableLine(BillItemTypes.Consultation, "Consultation fee", "1", draft.ConsultationFee.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        AddEditableLine(BillItemTypes.Consultation, "Consultation fee", "1", draft.ConsultationFee.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), taxable: consultationTaxable);
         foreach (var item in draft.FixedItems) _rows.Children.Add(FixedRow(item));
 
         var addService = new Border
@@ -101,19 +116,30 @@ public sealed class CreateBillPage : ContentView
         }
 
         // Totals and buttons.
+        // Totals (Tax feature): added on top → Subtotal, Tax, Total; included → Total and "Includes VAT ₱…"; no tax → Total only.
         _subtotal = new Label { FontSize = 15, TextColor = ThemeResources.Color("Navy"), HorizontalOptions = LayoutOptions.End };
+        _taxAmount = new Label { FontSize = 15, TextColor = ThemeResources.Color("Navy"), HorizontalOptions = LayoutOptions.End };
         _total = new Label { FontFamily = "NunitoExtraBold", FontSize = 28, TextColor = ThemeResources.Color("Navy"), HorizontalOptions = LayoutOptions.End };
+        _includes = new Label { FontSize = 13.5, TextColor = ThemeResources.Color("Muted"), HorizontalOptions = LayoutOptions.End };
         var totals = new Grid { ColumnSpacing = 12, RowSpacing = 10, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
-        totals.Add(new Label { Text = "Subtotal", FontSize = 15, TextColor = ThemeResources.Color("BodyText") }, 0, 0);
-        totals.Add(_subtotal, 1, 0);
-        var divider = new BoxView { HeightRequest = 1, Color = ThemeResources.Color("BorderColor") };
-        totals.Add(divider, 0, 1);
-        Grid.SetColumnSpan(divider, 2);
-        totals.Add(new Label { Text = "Total", FontFamily = "DMSansBold", FontSize = 16, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 0, 2);
-        totals.Add(_total, 1, 2);
-        totals.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-        totals.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-        totals.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        int at = 0;
+        void Line2(View left, View right)
+        {
+            totals.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            totals.Add(left, 0, at);
+            if (right != null) totals.Add(right, 1, at);
+            else Grid.SetColumnSpan(left, 2);
+            at++;
+        }
+        if (_taxMode == TaxModes.Added)
+        {
+            Line2(new Label { Text = "Subtotal", FontSize = 15, TextColor = ThemeResources.Color("BodyText") }, _subtotal);
+            Line2(new Label { Text = TaxHelper.LineLabel(_taxLabel, _taxRate), FontSize = 15, TextColor = ThemeResources.Color("BodyText") }, _taxAmount);
+            Line2(new BoxView { HeightRequest = 1, Color = ThemeResources.Color("BorderColor") }, null);
+        }
+        Line2(new Label { Text = "Total", FontFamily = "DMSansBold", FontSize = 16, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, _total);
+        if (_taxMode == TaxModes.Included) Line2(_includes, null);
+        if (TaxOn) Line2(new Label { Text = "Tax is calculated automatically.", FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), HorizontalOptions = LayoutOptions.End }, null);
         var totalsCard = new Border { Style = ThemeResources.Get<Style>("WorkspaceCard"), Padding = new Thickness(20, 16), WidthRequest = 340, HorizontalOptions = LayoutOptions.End, Content = totals };
 
         _message = new Label { IsVisible = false, FontFamily = "DMSansMedium", FontSize = 14, TextColor = ThemeResources.Color("Danger"), HorizontalOptions = LayoutOptions.End };
@@ -145,7 +171,7 @@ public sealed class CreateBillPage : ContentView
     public int AppointmentId => _draft.AppointmentId;
 
     public IReadOnlyList<BillLineInput> ReadLines() =>
-        _lines.Select(l => new BillLineInput(l.ItemType, l.Description.Text, l.Quantity.Text, l.Price.Text)).ToList();
+        _lines.Select(l => new BillLineInput(l.ItemType, l.Description.Text, l.Quantity.Text, l.Price.Text, l.Taxable.IsChecked)).ToList();
 
     /// <summary>Errors per line index ("line:2") and an overall message.</summary>
     public void ShowResult(OperationResult result)
@@ -169,9 +195,11 @@ public sealed class CreateBillPage : ContentView
 
     // Rows -------------------------------------------------------------------------------------------------------
 
-    private void AddEditableLine(string type, string description, string quantity, string price, bool focus = false)
+    /// <param name="taxable">New services are taxable; the consultation follows "Consultation fee is taxable".</param>
+    private void AddEditableLine(string type, string description, string quantity, string price, bool focus = false, bool taxable = true)
     {
-        var line = new Line { ItemType = type };
+        var line = new Line { ItemType = type, Taxable = new CheckMark(taxable, description: "Taxable") };
+        line.Taxable.Changed += (s, e) => UpdateTotals();
         line.Description = SmallEntry(description, "e.g. Wound dressing", 100, Keyboard.Default);
         line.Quantity = SmallEntry(quantity, "1", 5, Keyboard.Numeric);
         line.Price = SmallEntry(price, "0.00", 10, Keyboard.Numeric);
@@ -185,13 +213,14 @@ public sealed class CreateBillPage : ContentView
         grid.Add(Boxed(line.Description), 1, 0);
         grid.Add(Boxed(line.Quantity, 66), 2, 0);
         grid.Add(Boxed(line.Price, 106), 3, 0);
-        grid.Add(line.Subtotal, 4, 0);
+        if (TaxOn) grid.Add(line.Taxable, TaxColumn, 0);
+        grid.Add(line.Subtotal, SubtotalColumn, 0);
         grid.Add(PageKit.IconButton("trash-2", "Remove " + (type == BillItemTypes.Consultation ? "consultation fee" : "service"), () =>
         {
             _lines.Remove(line);
             _rows.Children.Remove(line.Row);
             UpdateTotals();
-        }), 5, 0);
+        }), ActionColumn, 0);
         line.Row = PageKit.WithBottomLine(new VerticalStackLayout { Children = { grid, line.Error } });
         _lines.Add(line);
         // Services go after everything else; the consultation fee stays first.
@@ -200,35 +229,45 @@ public sealed class CreateBillPage : ContentView
         if (focus) Dispatcher.Dispatch(() => line.Description.Focus());
     }
 
-    private static View FixedRow(BillItem item)
+    private View FixedRow(BillItem item)
     {
         var grid = PageKit.RowGrid(Columns, 56);
         grid.Add(TypePill(item.ItemType), 0, 0);
         grid.Add(PageKit.Cell(item.Description), 1, 0);
         grid.Add(PageKit.Cell(item.Quantity.ToString()), 2, 0);
         grid.Add(PageKit.Cell(CurrencyHelper.Peso(item.UnitPrice)), 3, 0);
-        grid.Add(new Label { Text = CurrencyHelper.Peso(item.Subtotal), FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 4, 0);
+        if (TaxOn)
+        {
+            // Medicines and vaccines follow the Pharmacy "Taxable" switch and can't be changed here.
+            var check = new CheckMark(item.IsTaxable, isLocked: true, description: item.IsTaxable ? "Taxable" : "Not taxable");
+            ToolTipProperties.SetText(check, "From pharmacy — can't be edited here");
+            grid.Add(check, TaxColumn, 0);
+        }
+        grid.Add(new Label { Text = CurrencyHelper.Peso(item.Subtotal), FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, SubtotalColumn, 0);
         var locked = new LucideIcon { Icon = "lock", StrokeColor = ThemeResources.Color("Muted"), WidthRequest = 16, HeightRequest = 16, HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center };
         var lockBox = new ContentView { WidthRequest = 34, HeightRequest = 34, Content = locked };
         ToolTipProperties.SetText(lockBox, "From " + (item.ItemType == BillItemTypes.Vaccine ? "vaccination" : "pharmacy") + " — can't be edited here");
-        grid.Add(lockBox, 5, 0);
+        grid.Add(lockBox, ActionColumn, 0);
         return PageKit.WithBottomLine(grid);
     }
 
-    /// <summary>Rule 4: subtotals and the total are calculated, not typed.</summary>
+    /// <summary>Rule 4 and Tax rule 1: subtotals, tax and the total are calculated (TaxHelper), never typed.</summary>
     private void UpdateTotals()
     {
-        if (_subtotal == null) return;
-        decimal sum = _draft.FixedItems.Sum(i => i.Subtotal);
+        if (_total == null) return;
+        var amounts = _draft.FixedItems.Select(i => (i.Subtotal, i.IsTaxable)).ToList();
         foreach (var line in _lines)
         {
             bool ok = int.TryParse(line.Quantity.Text?.Trim(), out int q) & CurrencyHelper.TryParse(line.Price.Text, out decimal p);
             decimal sub = ok && q > 0 && p >= 0 ? q * Math.Round(p, 2) : 0;
             line.Subtotal.Text = ok ? CurrencyHelper.Peso(sub) : "—";
-            sum += sub;
+            amounts.Add((sub, line.Taxable.IsChecked));
         }
-        _subtotal.Text = CurrencyHelper.Peso(sum);
-        _total.Text = CurrencyHelper.Peso(sum);
+        var b = TaxHelper.Calculate(amounts, _taxMode, _taxRate);
+        _subtotal.Text = CurrencyHelper.Peso(b.Subtotal);
+        _taxAmount.Text = CurrencyHelper.Peso(b.Tax);
+        _total.Text = CurrencyHelper.Peso(b.Total);
+        _includes.Text = "Includes " + _taxLabel + " " + CurrencyHelper.Peso(b.Tax);
     }
 
     // Building blocks ----------------------------------------------------------------------------------------------

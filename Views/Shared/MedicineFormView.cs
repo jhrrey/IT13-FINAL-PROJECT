@@ -17,6 +17,7 @@ public sealed class MedicineFormView : ContentView
     private readonly Entry _name, _price, _reorder, _start;
     private readonly PickerField _category, _unit;
     private readonly DateBox _expiry;
+    private readonly ToggleSwitch _taxable;
     private readonly Label _nameError, _priceError, _reorderError, _startError, _expiryError, _message;
     private readonly HoverButton _save;
 
@@ -37,6 +38,7 @@ public sealed class MedicineFormView : ContentView
         _reorderError = PharmacyKit.ErrorLabel();
         _expiry = new DateBox { Placeholder = "No expiry date", MinimumDate = DateTime.Today.AddYears(-5), MaximumDate = DateTime.Today.AddYears(15), Date = medicine?.ExpiryDate };
         _expiryError = PharmacyKit.ErrorLabel();
+        _taxable = new ToggleSwitch("Taxable", medicine?.IsTaxable ?? true);
         (_startBox, _start) = PharmacyKit.TextInput("0", Keyboard.Numeric, 7);
         _startError = PharmacyKit.ErrorLabel();
         _message = new Label { IsVisible = false, FontFamily = "DMSansMedium", FontSize = 14, TextColor = ThemeResources.Color("Danger") };
@@ -70,7 +72,9 @@ public sealed class MedicineFormView : ContentView
                 _category,
                 _unit,
                 pair,
-                new VerticalStackLayout { Children = { PharmacyKit.FieldLabel("Expiry date"), _expiry, PharmacyKit.Hint("The nearest expiry date of the stock on the shelf."), _expiryError } }
+                new VerticalStackLayout { Children = { PharmacyKit.FieldLabel("Expiry date"), _expiry, PharmacyKit.Hint("The nearest expiry date of the stock on the shelf."), _expiryError } },
+                // Tax feature: on by default; copied to bill items for this medicine.
+                new VerticalStackLayout { Spacing = 4, Children = { _taxable, PharmacyKit.Hint("Turn off if no tax applies to this item.") } }
             }
         };
 
@@ -108,7 +112,8 @@ public sealed class MedicineFormView : ContentView
         Price = _price.Text,
         ReorderLevel = _reorder.Text,
         ExpiryDate = _expiry.Date,
-        StartingStock = _adding ? _start.Text : null
+        StartingStock = _adding ? _start.Text : null,
+        IsTaxable = _taxable.IsOn
     };
 
     public void ShowResult(OperationResult result)

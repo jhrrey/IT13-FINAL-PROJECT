@@ -31,6 +31,10 @@ public sealed class User
     /// <summary>True while the account has a temporary password: it must set its own at the next sign-in.</summary>
     public bool MustChangePassword { get; set; }
 
+    /// <summary>Wrong passwords in a row, and when a lock ends (Security.MaxFailedLogins / LockMinutes).</summary>
+    public int FailedLogins { get; set; }
+    public DateTime? LockedUntil { get; set; }
+
     // Joined values (not columns of User) --------------------------------------------
 
     /// <summary>From the <c>Role</c> table.</summary>

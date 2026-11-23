@@ -38,7 +38,7 @@ public sealed class WorkspaceController
 
         if (_session.IsGuest) sidebar.ShowUser("Guest access", "Not signed in", canSignOut: false);
         else sidebar.ShowUser(_session.FullName, _session.RoleName, canSignOut: true);
-        sidebar.SignOutRequested += (s, e) => SignOutRequested?.Invoke(this, EventArgs.Empty);
+        sidebar.SignOutRequested += (s, e) => SignOut();
 
         sidebar.ShowClinic(ClinicTitle(), canSwitch: _session.IsSuperAdmin);
         sidebar.ClinicSwitcherRequested += async (s, e) => await ShowClinicListAsync();
@@ -58,8 +58,15 @@ public sealed class WorkspaceController
         topBar.ShowUser(_session);
         topBar.ProfileMenuRequested += (s, chip) => _view.AccountMenu.Show(chip, new[]
         {
-            new Views.Shared.MenuEntry("Sign out", "log-out", () => SignOutRequested?.Invoke(this, EventArgs.Empty))
+            new Views.Shared.MenuEntry("Sign out", "log-out", () => SignOut())
         });
+        // Audit trail rule 7: the bell shows Critical events to the Administrator and the Super Admin.
+        if (CanOpen(MenuCatalog.AuditTrail))
+        {
+            _bellAudit = new AuditController(_session, new AuditRepository(), _clinics);
+            topBar.ShowBell(_bellAudit.Allowed);
+            topBar.BellRequested += async (s, bell) => await ShowBellAsync(bell);
+        }
         StartConnectionChecks();
         StartSyncChecks();
 
@@ -73,6 +80,16 @@ public sealed class WorkspaceController
 
         Open(DefaultItemKey());
         return _view;
+    }
+
+    /// <summary>Logs the sign-out (Audit trail) and returns to the landing page.</summary>
+    private void SignOut(string forcedReason = null)
+    {
+        if (!_session.IsGuest)
+            _ = Helpers.AuditLogger.LogAsync(_session, Models.Entities.AuditModules.Login, Models.Entities.AuditActions.Logout,
+                forcedReason ?? "Signed out.", forcedReason == null ? Models.Entities.AuditSeverity.Info : Models.Entities.AuditSeverity.Important,
+                "User", _session.UserId, _session.FullName);
+        SignOutRequested?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -104,7 +121,7 @@ public sealed class WorkspaceController
         {
             // Back to the sign-in page, which shows why in its warning box.
             AuthController.PendingWarning = ("You were signed out by your administrator", message);
-            SignOutRequested?.Invoke(this, EventArgs.Empty);
+            SignOut("Signed out by the server: " + message);
         };
         var timer = _view.Dispatcher.CreateTimer();
         timer.Interval = TimeSpan.FromMinutes(Math.Max(1, Helpers.SettingsCache.GetInt(Models.Entities.SettingKeys.AutoSyncMinutes)));
@@ -135,6 +152,70 @@ public sealed class WorkspaceController
         }
 
         _view.TopBar.ShowSync(online);
+        if (online) await RefreshBellAsync();
+    }
+
+
+    // Notification bell --------------------------------------------------------------------------------------------
+
+    private AuditController _bellAudit;
+
+    private async Task RefreshBellAsync()
+    {
+        if (_bellAudit?.Allowed != true) return;
+        try { _view.TopBar.SetBellCount((await _bellAudit.GetUnreadCriticalAsync()).Count); }
+        catch (SqlException) { /* checked again in 30 seconds */ }
+    }
+
+    /// <summary>The latest 5 unread Critical events and "View all"; opening it marks them as seen.</summary>
+    private async Task ShowBellAsync(View bell)
+    {
+        IReadOnlyList<Models.Entities.AuditEntry> unread;
+        try { unread = await _bellAudit.GetUnreadCriticalAsync(); }
+        catch (SqlException) { unread = Array.Empty<Models.Entities.AuditEntry>(); }
+
+        var list = new VerticalStackLayout { Spacing = 0, Padding = new Thickness(6, 4) };
+        var title = new Grid { Padding = new Thickness(4, 4, 4, 10), ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
+        title.Add(new Label { Text = "Critical activity", FontFamily = "DMSansBold", FontSize = 15.5, TextColor = Views.Controls.ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 0, 0);
+        if (unread.Count > 0)
+            title.Add(Views.Shared.Badges.Pill(unread.Count + " new", "Danger", "DangerSoft"), 1, 0);
+        list.Children.Add(title);
+
+        if (unread.Count == 0)
+            list.Children.Add(new Label { Text = "Nothing new. Critical events (voids, stock adjustments, password resets, lockouts) appear here.", FontSize = 13.5, TextColor = Views.Controls.ThemeResources.Color("BodyText"), LineBreakMode = LineBreakMode.WordWrap, Margin = new Thickness(4, 0, 4, 10) });
+        var now = DateTime.Now;
+        foreach (var e in unread.Take(5))
+        {
+            var item = new Grid { Padding = new Thickness(4, 9), ColumnSpacing = 10, ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star) } };
+            item.Add(new Views.Controls.LucideIcon { Icon = "triangle-alert", StrokeColor = Views.Controls.ThemeResources.Color("Danger"), WidthRequest = 16, HeightRequest = 16, VerticalOptions = LayoutOptions.Start, Margin = new Thickness(0, 2, 0, 0) }, 0, 0);
+            item.Add(new VerticalStackLayout
+            {
+                Spacing = 2,
+                Children =
+                {
+                    new Label { Text = e.Summary, FontSize = 13.5, FontFamily = "DMSansMedium", TextColor = Views.Controls.ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaxLines = 2 },
+                    new Label { Text = (e.UserName ?? "Unknown") + (_session.IsSuperAdmin && e.ClinicName != null ? " · " + e.ClinicName : "") + " · " + Helpers.GreetingHelper.Relative(e.OccurredAt, now), FontSize = 12, TextColor = Views.Controls.ThemeResources.Color("Muted") }
+                }
+            }, 1, 0);
+            list.Children.Add(new BoxView { HeightRequest = 1, Color = Views.Controls.ThemeResources.Color("BorderColor") });
+            list.Children.Add(item);
+        }
+
+        var viewAll = new Views.Controls.TextLink { Text = "View all in Audit trail", FontSize = 13.5, FontFamily = "DMSansBold", TextColor = Views.Controls.ThemeResources.Color("Orange"), Margin = new Thickness(4, 10, 4, 4) };
+        viewAll.Clicked += (s, e) =>
+        {
+            _view.AccountMenu.Hide();
+            Open(MenuCatalog.AuditTrail, intent: "critical");
+        };
+        list.Children.Add(new BoxView { HeightRequest = 1, Color = Views.Controls.ThemeResources.Color("BorderColor") });
+        list.Children.Add(viewAll);
+
+        _view.AccountMenu.ShowContent(bell, list, 380);
+        if (unread.Count > 0)
+        {
+            try { await _bellAudit.MarkSeenAsync(); } catch (SqlException) { }
+            _view.TopBar.SetBellCount(0);
+        }
     }
 
     private string ClinicTitle()
@@ -215,6 +296,7 @@ public sealed class WorkspaceController
     /// <summary>The visit the Billing module should open "Create bill" for next (Appointments → "Create bill").</summary>
     private int? _pendingCreateBill;
 
+
     private void OpenCreateBill(int appointmentId)
     {
         _pendingCreateBill = appointmentId;
@@ -278,7 +360,11 @@ public sealed class WorkspaceController
 
             case MenuCatalog.UsersAndRoles:        // Administrator: Veterinarian and Cashier/Staff accounts
             case MenuCatalog.ClinicAdminAccounts:  // Super Admin: Administrator accounts
-                return new UserController(_session, new UserRepository(), new RoleRepository(), _clinics) { StartIntent = intent }.CreateView();
+                return new UserController(_session, new UserRepository(), new RoleRepository(), _clinics)
+                {
+                    StartIntent = intent,
+                    OpenActivity = CanOpen(MenuCatalog.AuditTrail) ? userId => Open(MenuCatalog.AuditTrail, intent: "user:" + userId) : null
+                }.CreateView();
 
             case MenuCatalog.Owners:               // Cashier/Staff (full) and Administrator (view only)
             {
@@ -322,6 +408,9 @@ public sealed class WorkspaceController
                 return new BillingController(_session, new BillingRepository(), _clinics) { StartIntent = intent }
                     .CreateView(createFor == null ? recordId : null, createFor);
             }
+
+            case MenuCatalog.AuditTrail:           // Administrator (their clinic) and Super Admin (platform)
+                return new AuditController(_session, new AuditRepository(), _clinics) { StartIntent = intent }.CreateView();
 
             case MenuCatalog.Reports:              // Administrator only (reports rule 1)
                 return new ReportController(_session, new ReportRepository(), _clinics).CreateView();

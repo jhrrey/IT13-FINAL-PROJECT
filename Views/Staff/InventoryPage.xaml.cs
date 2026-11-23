@@ -216,7 +216,22 @@ public partial class InventoryPage : ContentView
             }
         }, 0, 0);
         grid.Add(Badges.Pill(m.Category, "BodyText", "LightGray"), 1, 0);
-        grid.Add(PageKit.Cell(PharmacyKit.Peso(m.UnitPrice)), 2, 0);
+        // Tax feature: a small "Tax" pill under the price of taxable items, only when the clinic charges tax.
+        if (m.IsTaxable && TaxHelper.CurrentMode != TaxModes.None)
+        {
+            var pill = new Border
+            {
+                Padding = new Thickness(6, 0),
+                StrokeThickness = 0,
+                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 8 },
+                BackgroundColor = ThemeResources.Color("PaleBlue"),
+                HorizontalOptions = LayoutOptions.Start,
+                Content = new Label { Text = "Tax", FontFamily = "DMSansBold", FontSize = 10.5, TextColor = ThemeResources.Color("Navy") }
+            };
+            ToolTipProperties.SetText(pill, "Tax applies when this is sold");
+            grid.Add(new VerticalStackLayout { Spacing = 3, VerticalOptions = LayoutOptions.Center, Children = { PageKit.Cell(PharmacyKit.Peso(m.UnitPrice)), pill } }, 2, 0);
+        }
+        else grid.Add(PageKit.Cell(PharmacyKit.Peso(m.UnitPrice)), 2, 0);
         grid.Add(PharmacyKit.StockCell(m), 3, 0);
         grid.Add(PageKit.Cell(m.ReorderLevel.ToString("N0")), 4, 0);
         grid.Add(PharmacyKit.ExpiryLabel(m), 5, 0);

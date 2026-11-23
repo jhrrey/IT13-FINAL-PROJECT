@@ -22,6 +22,8 @@ public sealed class TopBarView : ContentView
     private readonly Border _profileChip;
     private readonly Label _profileInitials;
     private readonly Label _profileName;
+    private readonly Border _bell, _bellBadge;
+    private readonly Label _bellCount;
 
     public TopBarView()
     {
@@ -100,7 +102,47 @@ public sealed class TopBarView : ContentView
         _profileChip.GestureRecognizers.Add(chipHover);
         HandCursor.Apply(_profileChip);
 
-        var right = new HorizontalStackLayout { Spacing = 12, VerticalOptions = LayoutOptions.Center, Children = { _syncPill, _profileChip } };
+        // Right: the notification bell (Critical audit events), Administrators and the Super Admin only.
+        _bellCount = new Label { FontFamily = "DMSansBold", FontSize = 10.5, TextColor = Colors.White, HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center };
+        _bellBadge = new Border
+        {
+            IsVisible = false,
+            MinimumWidthRequest = 18,
+            HeightRequest = 18,
+            Padding = new Thickness(4, 0),
+            StrokeThickness = 0,
+            StrokeShape = new RoundRectangle { CornerRadius = 9 },
+            BackgroundColor = ThemeResources.Color("Danger"),
+            HorizontalOptions = LayoutOptions.End,
+            VerticalOptions = LayoutOptions.Start,
+            Margin = new Thickness(0, -4, -6, 0),
+            Content = _bellCount
+        };
+        _bell = new Border
+        {
+            IsVisible = false,
+            WidthRequest = 40,
+            HeightRequest = 40,
+            BackgroundColor = ThemeResources.Color("Surface"),
+            Stroke = ThemeResources.Color("BorderColor"),
+            StrokeThickness = 1,
+            StrokeShape = new RoundRectangle { CornerRadius = 20 },
+            VerticalOptions = LayoutOptions.Center,
+            Content = new LucideIcon { Icon = "bell", StrokeColor = ThemeResources.Color("Navy"), WidthRequest = 18, HeightRequest = 18, HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center }
+        };
+        var bellHost = new Grid { VerticalOptions = LayoutOptions.Center, Children = { _bell, _bellBadge } };
+        bellHost.SetBinding(IsVisibleProperty, new Binding(nameof(IsVisible), source: _bell));
+        var bellTap = new TapGestureRecognizer();
+        bellTap.Tapped += (s, e) => BellRequested?.Invoke(this, _bell);
+        _bell.GestureRecognizers.Add(bellTap);
+        var bellHover = new PointerGestureRecognizer();
+        bellHover.PointerEntered += (s, e) => _bell.BackgroundColor = ThemeResources.Color("RowHover");
+        bellHover.PointerExited += (s, e) => _bell.BackgroundColor = ThemeResources.Color("Surface");
+        _bell.GestureRecognizers.Add(bellHover);
+        HandCursor.Apply(_bell);
+        SemanticProperties.SetDescription(_bell, "Critical activity");
+
+        var right = new HorizontalStackLayout { Spacing = 12, VerticalOptions = LayoutOptions.Center, Children = { _syncPill, bellHost, _profileChip } };
 
         var row = new Grid
         {
@@ -126,6 +168,19 @@ public sealed class TopBarView : ContentView
 
     /// <summary>The profile chip was clicked (argument: the chip, to anchor the menu).</summary>
     public event EventHandler<View> ProfileMenuRequested;
+
+    /// <summary>The bell was clicked (argument: the bell, to anchor the popup).</summary>
+    public event EventHandler<View> BellRequested;
+
+    public void ShowBell(bool visible) => _bell.IsVisible = visible;
+
+    /// <summary>The red count of unread Critical events ("9+" past nine); hidden at 0.</summary>
+    public void SetBellCount(int count)
+    {
+        _bellBadge.IsVisible = count > 0;
+        _bellCount.Text = count > 9 ? "9+" : count.ToString();
+        SemanticProperties.SetDescription(_bell, count == 0 ? "Critical activity, nothing new" : count + " new critical events");
+    }
 
     public void ShowUser(UserSession session)
     {

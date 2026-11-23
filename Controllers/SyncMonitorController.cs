@@ -119,7 +119,8 @@ public sealed class SyncMonitorController
         if (!await ClinicController.IsOnlineAsync()) return OperationResult.Fail("Connect to the internet to change devices.");   // rule 11
         var d = await GetDeviceByIdAsync(deviceId);
         if (d == null) return OperationResult.Fail("This device no longer exists.");
-        await _devices.DeactivateAsync(deviceId, reason);                                                                          // rules 3, 4
+        await _devices.DeactivateAsync(deviceId, reason, DeviceAudit(d, AuditActions.Deactivate,
+            (reason == DeactivateDeviceDialog.LostOrStolen ? "Blocked " : "Turned off ") + d.DeviceName + ". Reason: " + reason + "."));   // rules 3, 4
         return OperationResult.Success(d.DeviceName + (reason == DeactivateDeviceDialog.LostOrStolen
             ? " was blocked. Its unsynced changes will be refused."
             : " was turned off. It can no longer sign in or sync."));
@@ -132,7 +133,7 @@ public sealed class SyncMonitorController
         var d = await GetDeviceByIdAsync(deviceId);
         if (d == null) return OperationResult.Fail("This device no longer exists.");
         if (d.ClinicStatus != AccountStatus.Active) return OperationResult.Fail("Activate " + d.ClinicName + " first.");           // rule 5
-        await _devices.ReactivateAsync(deviceId);
+        await _devices.ReactivateAsync(deviceId, DeviceAudit(d, AuditActions.Activate, "Turned " + d.DeviceName + " back on."));
         return OperationResult.Success(d.DeviceName + " can sign in and sync again.");
     }
 
@@ -145,8 +146,18 @@ public sealed class SyncMonitorController
         var d = await GetDeviceByIdAsync(deviceId);
         if (d == null) return OperationResult.Fail("This device no longer exists.");
         await _devices.RenameAsync(deviceId, newName.Trim());
+        var (oldJson, newJson) = AuditLogger.Changes(("Name", d.DeviceName, newName.Trim()));
+        if (oldJson != null)
+            await AuditLogger.WriteAsync(DeviceAudit(d, AuditActions.Update, "Renamed " + d.DeviceName + " to " + newName.Trim() + ".",
+                AuditSeverity.Info, oldJson, newJson));
         return OperationResult.Success("Renamed to " + newName.Trim() + ".");
     }
+
+    /// <summary>Device events show in the clinic's audit trail and the Super Admin's.</summary>
+    private AuditEntry DeviceAudit(ClinicDevice d, string action, string summary, string severity = AuditSeverity.Critical,
+        string oldValues = null, string newValues = null) =>
+        AuditLogger.Build(_session, AuditModules.Sync, action, summary, severity, "Device", d.DeviceId, d.DeviceName,
+            oldValues, newValues, clinicId: d.ClinicId, platform: true);
 
     /// <summary>Rule 10: once a day (when the module opens), roll old logs into daily totals and remove them.</summary>
     public async Task CleanupOldLogsAsync()

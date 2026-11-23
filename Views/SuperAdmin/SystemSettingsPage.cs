@@ -18,6 +18,14 @@ public sealed class SystemSettingsPage : ContentView
     public const string HistoryKey = "History";
     private const double MenuWidth = 240;
 
+    /// <summary>Tax feature: the clinic's TIN (Clinic.TIN), edited as a row of the Tax category in clinic mode.</summary>
+    public const string TinKey = "Clinic.TIN";
+    private const string TaxCategory = "Tax";
+    private static readonly SettingDefinition TinDefinition = new(TinKey, "Tax ID number (TIN)",
+        "Printed on receipts. Leave it empty if the clinic has none.", TaxCategory, SettingKind.Text, string.Empty, MaxLength: 20, ClinicOverride: true);
+    private string _tin = string.Empty;
+    private Label _taxPreview;
+
     private readonly bool _clinicMode;
     private readonly Grid _layout;
     private readonly VerticalStackLayout _menu = new() { Spacing = 2 };
@@ -117,8 +125,9 @@ public sealed class SystemSettingsPage : ContentView
     // Data ---------------------------------------------------------------------------------------------------------------
 
     /// <summary>Loads values. <paramref name="clinic"/> holds this clinic's overrides (clinic mode).</summary>
-    public void SetData(IReadOnlyList<SystemSetting> global, IReadOnlyList<SystemSetting> clinic, IReadOnlyDictionary<string, int> overrideCounts)
+    public void SetData(IReadOnlyList<SystemSetting> global, IReadOnlyList<SystemSetting> clinic, IReadOnlyDictionary<string, int> overrideCounts, string clinicTin = null)
     {
+        _tin = clinicTin ?? string.Empty;
         _global = global.ToDictionary(g => g.SettingKey);
         _clinic = (clinic ?? Array.Empty<SystemSetting>()).ToDictionary(c => c.SettingKey);
         _overrideCounts = overrideCounts?.ToDictionary(k => k.Key, k => k.Value) ?? new();
@@ -243,13 +252,14 @@ public sealed class SystemSettingsPage : ContentView
     {
         var info = SettingCatalog.Categories.First(c => c.Key == category);
         var defs = SettingCatalog.All.Where(d => d.Category == category && (!_clinicMode || d.ClinicOverride)).ToList();
+        if (category == TaxCategory && _clinicMode) defs.Insert(0, TinDefinition);   // the clinic's TIN, above the tax rows
         var card = new VerticalStackLayout { Spacing = 0 };
         for (int i = 0; i < defs.Count; i++)
         {
             if (i > 0) card.Children.Add(new BoxView { HeightRequest = 1, Color = ThemeResources.Color("BorderColor") });
             card.Children.Add(RowView(defs[i]));
         }
-        return new VerticalStackLayout
+        var view = new VerticalStackLayout
         {
             Spacing = 14,
             Children =
@@ -266,11 +276,66 @@ public sealed class SystemSettingsPage : ContentView
                 new Border { Style = ThemeResources.Get<Style>("WorkspaceCard"), Padding = new Thickness(0), Content = card }
             }
         };
+        if (category == TaxCategory)
+        {
+            view.Children.Add(TaxPreviewCard());
+            UpdateTax();
+        }
+        return view;
+    }
+
+    // Tax category -----------------------------------------------------------------------------------------------------------
+
+    /// <summary>"Example: a ₱1,000.00 item" with the result for the values on screen (light cyan card).</summary>
+    private View TaxPreviewCard()
+    {
+        _taxPreview = new Label { FontFamily = "DMSansBold", FontSize = 15, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.WordWrap };
+        return new Border
+        {
+            Padding = new Thickness(20, 16),
+            BackgroundColor = ThemeResources.Color("CyanSoft"),
+            StrokeThickness = 0,
+            StrokeShape = new RoundRectangle { CornerRadius = 12 },
+            Content = new HorizontalStackLayout
+            {
+                Spacing = 14,
+                Children =
+                {
+                    new IconBadge { Icon = "percent", Size = 40, IconSize = 20, CircleColor = ThemeResources.Color("Surface"), IconColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center },
+                    new VerticalStackLayout
+                    {
+                        Spacing = 2,
+                        VerticalOptions = LayoutOptions.Center,
+                        Children = { new Label { Text = "Example: a ₱1,000.00 item", FontSize = 13.5, TextColor = ThemeResources.Color("BodyText") }, _taxPreview }
+                    }
+                }
+            }
+        };
+    }
+
+    private string TaxValue(string key) => _rows.TryGetValue(key, out var r) ? r.Current : EffectiveValue(key);
+
+    /// <summary>Rows 2–4 are grayed out with "No tax"; the preview follows the values on screen.</summary>
+    private void UpdateTax()
+    {
+        string mode = TaxValue(SettingKeys.TaxMode);
+        bool off = !TaxModes.All.Contains(mode) || mode == TaxModes.None;
+        foreach (var key in new[] { SettingKeys.TaxLabel, SettingKeys.TaxRate, SettingKeys.TaxConsultationTaxable })
+        {
+            if (!_rows.TryGetValue(key, out var row) || row.Frame == null) continue;
+            row.Frame.Opacity = off ? 0.45 : 1;
+            row.Frame.InputTransparent = off;
+        }
+        if (_taxPreview == null) return;
+        decimal.TryParse(TaxValue(SettingKeys.TaxRate), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal rate);
+        string label = string.IsNullOrWhiteSpace(TaxValue(SettingKeys.TaxLabel)) ? "Tax" : TaxValue(SettingKeys.TaxLabel).Trim();
+        _taxPreview.Text = TaxHelper.Preview(off ? TaxModes.None : mode, Math.Clamp(rate, 0m, 30m), label);
     }
 
     /// <summary>The value this page edits: the clinic's own value (clinic mode) or the global value.</summary>
     private string EffectiveValue(string key) =>
-        _clinicMode && _clinic.TryGetValue(key, out var c) ? c.SettingValue
+        key == TinKey ? _tin
+        : _clinicMode && _clinic.TryGetValue(key, out var c) ? c.SettingValue
         : _global.TryGetValue(key, out var g) ? g.SettingValue
         : SettingCatalog.Get(key)?.Default;
 
@@ -296,7 +361,8 @@ public sealed class SystemSettingsPage : ContentView
         if (def.NotEnforcedYet) Tag(Badges.Pill("Not enforced yet", "BodyText", "NeutralSoft"));
         var left = new VerticalStackLayout { Spacing = 3, Children = { titleRow, new Label { Text = def.Description, FontSize = 14, TextColor = ThemeResources.Color("BodyText"), LineBreakMode = LineBreakMode.WordWrap } } };
         var source = _clinicMode && _clinic.TryGetValue(def.Key, out var own) ? own : _global.TryGetValue(def.Key, out var g) ? g : null;
-        if (_clinicMode)
+        if (def.Key == TinKey) { /* the clinic's own field: no default or override text */ }
+        else if (_clinicMode)
             left.Children.Add(Meta(_clinic.ContainsKey(def.Key) ? "Your clinic's value" + Changed(source) : "Using the VetCare default (" + SettingCatalog.Display(def.Key, DefaultFor(def.Key)) + ")"));
         else if (source?.UpdatedAt != null)
             left.Children.Add(Meta("Last changed by " + (source.UpdatedByName ?? "Super Admin") + " · " + source.UpdatedAt.Value.ToString("MMM d, yyyy")));
@@ -321,13 +387,26 @@ public sealed class SystemSettingsPage : ContentView
             row.SetInput?.Invoke(DefaultFor(def.Key));
             ValueChanged(row, DefaultFor(def.Key));
         };
-        var right = new VerticalStackLayout { Spacing = 4, HorizontalOptions = LayoutOptions.End, WidthRequest = def.Kind == SettingKind.Options ? 340 : 280, Children = { Input(row) } };
+        var right = new VerticalStackLayout { Spacing = 4, HorizontalOptions = LayoutOptions.End, WidthRequest = def.Kind == SettingKind.Choice ? 470 : def.Kind == SettingKind.Options ? 340 : 280, Children = { Input(row) } };
         if (def.RangeText is string range) right.Children.Add(new Label { Text = range, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), HorizontalOptions = LayoutOptions.End });
         right.Children.Add(row.Reset);
         right.Children.Add(row.Error);
 
         var grid = new Grid { Padding = new Thickness(20), ColumnSpacing = 20, RowSpacing = 12, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
         grid.Add(left, 0, 0);
+        if (def.Kind == SettingKind.Choice)
+        {
+            // A wide segmented choice (Tax mode) goes under the description, full width.
+            right.WidthRequest = -1;
+            right.HorizontalOptions = LayoutOptions.Fill;
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            grid.Add(right, 0, 1);
+            Grid.SetColumnSpan(right, 2);
+            row.Frame = new Border { StrokeThickness = 0, Padding = new Thickness(3, 0, 0, 0), Content = new Border { StrokeThickness = 0, BackgroundColor = ThemeResources.Color("Surface"), Content = grid } };
+            UpdateRow(row);
+            return row.Frame;
+        }
         grid.Add(right, 1, 0);
         bool? narrowNow = null;
         grid.SizeChanged += (s, e) =>
@@ -422,11 +501,44 @@ public sealed class SystemSettingsPage : ContentView
                 row.SetInput = Paint;
                 return new Border { Padding = new Thickness(4), Stroke = ThemeResources.Color("BorderColor"), StrokeThickness = 1, StrokeShape = new RoundRectangle { CornerRadius = 8 }, HorizontalOptions = LayoutOptions.End, Content = segments };
             }
+            case SettingKind.Choice:
+            {
+                // Segmented choice with a short gray hint under each option (Tax mode).
+                var segments = new Grid { ColumnSpacing = 4 };
+                var buttons = new List<(string Value, Border Button, Label Text)>();
+                void Paint(string v)
+                {
+                    foreach (var (value, b, l) in buttons)
+                    {
+                        bool on = value == v;
+                        b.BackgroundColor = ThemeResources.Color(on ? "Cyan" : "Surface");
+                        l.FontFamily = on ? "DMSansBold" : "DMSansMedium";
+                    }
+                }
+                for (int i = 0; i < def.Choices.Length; i++)
+                {
+                    string value = def.Choices[i];
+                    segments.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+                    var text = new Label { Text = def.Key == SettingKeys.TaxMode ? TaxModes.Label(value) : value, FontSize = 13.5, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.WordWrap };
+                    var hint = new Label { Text = def.Key == SettingKeys.TaxMode ? TaxModes.Hint(value) : null, FontSize = 12, TextColor = ThemeResources.Color("BodyText"), LineBreakMode = LineBreakMode.WordWrap };
+                    var button = new Border { Padding = new Thickness(10, 8), StrokeThickness = 0, StrokeShape = new RoundRectangle { CornerRadius = 6 }, Content = new VerticalStackLayout { Spacing = 2, Children = { text, hint } } };
+                    var tap = new TapGestureRecognizer();
+                    tap.Tapped += (s, e) => { Paint(value); ValueChanged(row, value); };
+                    button.GestureRecognizers.Add(tap);
+                    HandCursor.Apply(button);
+                    SemanticProperties.SetDescription(button, text.Text);
+                    buttons.Add((value, button, text));
+                    segments.Add(button, i, 0);
+                }
+                Paint(row.Current);
+                row.SetInput = Paint;
+                return new Border { Padding = new Thickness(4), Stroke = ThemeResources.Color("BorderColor"), StrokeThickness = 1, StrokeShape = new RoundRectangle { CornerRadius = 8 }, Content = segments };
+            }
             default:
             {
                 bool money = def.Kind == SettingKind.Money;
-                bool number = def.Kind == SettingKind.Number;
-                var (box, entry) = PharmacyKit.TextInput(null, number || money ? Keyboard.Numeric : Keyboard.Text, def.MaxLength > 0 ? def.MaxLength : 20, money ? "₱" : null);
+                bool number = def.Kind is SettingKind.Number or SettingKind.Percent;
+                var (box, entry) = PharmacyKit.TextInput(def.Key == TinKey ? "000-000-000-000" : null, number || money ? Keyboard.Numeric : Keyboard.Text, def.MaxLength > 0 ? def.MaxLength : 20, money ? "₱" : null);
                 entry.Text = money && decimal.TryParse(row.Current, NumberStyles.Number, CultureInfo.InvariantCulture, out var m) ? m.ToString("0.00", CultureInfo.InvariantCulture) : row.Current;
                 box.WidthRequest = number ? 130 : money ? 180 : 280;
                 box.HorizontalOptions = LayoutOptions.End;
@@ -470,11 +582,13 @@ public sealed class SystemSettingsPage : ContentView
         SetRowError(row, null);
         UpdateRow(row);
         UpdateSaveBar();
+        if (row.Def.Category == TaxCategory) UpdateTax();
     }
 
     private void UpdateRow(Row row)
     {
         if (row.Frame != null) row.Frame.BackgroundColor = row.Current != row.Original ? ThemeResources.Color("Warning") : Colors.Transparent;
+        if (row.Def.Key == TinKey) { row.Reset.IsVisible = false; return; }
         string def = DefaultFor(row.Def.Key);
         bool showReset = row.Def.Kind != SettingKind.Fixed && row.Current != def && !(_clinicMode && !_clinic.ContainsKey(row.Def.Key) && row.Current == row.Original);
         row.Reset.IsVisible = showReset;
@@ -503,6 +617,7 @@ public sealed class SystemSettingsPage : ContentView
             UpdateRow(row);
         }
         UpdateSaveBar();
+        UpdateTax();
     }
 
     // Change history -----------------------------------------------------------------------------------------------------

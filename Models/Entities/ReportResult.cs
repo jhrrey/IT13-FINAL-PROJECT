@@ -8,7 +8,8 @@ public enum ReportType
     AppointmentSummary, NoShowCancellation, VetWorkload, VisitReasons, GuestBookings,
     ConsultationSummary, PatientReport, VaccinationReport, OverdueVaccines,
     StockLevels, StockMovement, MedicineUsage, ExpiredDamaged,
-    DailyCollection, IncomeSummary, OutstandingBalances, VoidedBills
+    DailyCollection, IncomeSummary, OutstandingBalances, VoidedBills,
+    SalesTaxSummary
 }
 
 /// <summary>The extra filters a report offers next to the date range.</summary>
@@ -53,7 +54,8 @@ public static class ReportCatalog
         new ReportDefinition(ReportType.DailyCollection, ReportCategory.Financial, "Daily collection", "Money received per day and method.", "wallet", ReportFilter.PaymentMethod | ReportFilter.Cashier),
         new ReportDefinition(ReportType.IncomeSummary, ReportCategory.Financial, "Income summary", "Billed amounts by item type.", "trending-up", ReportFilter.None),
         new ReportDefinition(ReportType.OutstandingBalances, ReportCategory.Financial, "Outstanding balances", "Unpaid bills and how old they are.", "hourglass", ReportFilter.None),
-        new ReportDefinition(ReportType.VoidedBills, ReportCategory.Financial, "Voided bills", "Bills cancelled before payment.", "x", ReportFilter.Cashier)
+        new ReportDefinition(ReportType.VoidedBills, ReportCategory.Financial, "Voided bills", "Bills cancelled before payment.", "x", ReportFilter.Cashier),
+        new ReportDefinition(ReportType.SalesTaxSummary, ReportCategory.Financial, "Sales & tax summary", "See your sales and the tax on them.", "percent", ReportFilter.None)
     };
 
     public static ReportDefinition For(ReportType type) => All.First(d => d.Type == type);

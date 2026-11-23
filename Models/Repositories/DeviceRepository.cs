@@ -101,23 +101,23 @@ WHERE DeviceID = @D;";
     }
 
     /// <summary>Turns a computer on or off from Clinic details (no reason given).</summary>
-    public Task SetActiveAsync(int clinicId, int deviceId, bool isActive) =>
+    public Task SetActiveAsync(int clinicId, int deviceId, bool isActive, AuditEntry audit = null) =>
         ExecuteAsync("UPDATE Device SET IsActive = @Active, DeactivatedReason = CASE WHEN @Active = 1 THEN NULL ELSE DeactivatedReason END WHERE DeviceID = @ID AND ClinicID = @C;", p =>
         {
             p.AddWithValue("@Active", isActive);
             p.AddWithValue("@ID", deviceId);
             p.AddWithValue("@C", clinicId);
-        });
+        }, audit);
 
-    public Task DeactivateAsync(int deviceId, string reason) =>
+    public Task DeactivateAsync(int deviceId, string reason, AuditEntry audit = null) =>
         ExecuteAsync("UPDATE Device SET IsActive = 0, DeactivatedReason = @R WHERE DeviceID = @ID;", p =>
         {
             p.AddWithValue("@ID", deviceId);
             p.AddWithValue("@R", (object)reason ?? DBNull.Value);
-        });
+        }, audit);
 
-    public Task ReactivateAsync(int deviceId) =>
-        ExecuteAsync("UPDATE Device SET IsActive = 1, DeactivatedReason = NULL WHERE DeviceID = @ID;", p => p.AddWithValue("@ID", deviceId));
+    public Task ReactivateAsync(int deviceId, AuditEntry audit = null) =>
+        ExecuteAsync("UPDATE Device SET IsActive = 1, DeactivatedReason = NULL WHERE DeviceID = @ID;", p => p.AddWithValue("@ID", deviceId), audit);
 
     public Task RenameAsync(int deviceId, string name) =>
         ExecuteAsync("UPDATE Device SET DeviceName = @Name WHERE DeviceID = @ID;", p =>
@@ -368,12 +368,26 @@ SELECT @@ROWCOUNT;";
         return list;
     }
 
-    private static async Task ExecuteAsync(string sql, Action<SqlParameterCollection> parameters)
+    /// <summary>Runs one write and, when given, its audit entry in a single transaction (Audit Trail rule 2).</summary>
+    private static async Task ExecuteAsync(string sql, Action<SqlParameterCollection> parameters, AuditEntry audit = null)
     {
         await using var connection = await Database.OpenAsync();
-        await using var command = new SqlCommand(sql, connection);
-        parameters(command.Parameters);
-        await command.ExecuteNonQueryAsync();
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync();
+        try
+        {
+            await using (var command = new SqlCommand(sql, connection, tx))
+            {
+                parameters(command.Parameters);
+                await command.ExecuteNonQueryAsync();
+            }
+            if (audit != null) await AuditRepository.InsertAsync(audit, connection, tx);
+            await tx.CommitAsync();
+        }
+        catch
+        {
+            await tx.RollbackAsync();
+            throw;
+        }
     }
 
     private static async Task<int> ScalarAsync(string sql, Action<SqlParameterCollection> parameters)

@@ -17,6 +17,9 @@ public sealed class Clinic
     /// <summary>The consultation fee a new bill starts with (Billing; the cashier can change it per bill).</summary>
     public decimal ConsultationFee { get; set; } = 400m;
 
+    /// <summary>The clinic's tax ID number (Tax feature), printed on receipts when set.</summary>
+    public string Tin { get; set; }
+
     /// <summary>The reject or deactivate reason.</summary>
     public string Remarks { get; set; }
 

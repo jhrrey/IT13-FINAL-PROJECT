@@ -340,3 +340,12 @@ Prescriptions to dispense:
 RESPONSIVE
 - Summary cards wrap to 2 per row on smaller widths, side panels become full width, and tables scroll sideways if needed.
 ```
+
+---
+
+## 8. Taxable medicines (added by `VetCare_Tax_Feature.md`)
+
+- **Medicine.IsTaxable** (BIT, default 1). Vaccines are medicines, so they use it too.
+- **Add / Edit medicine:** a **Taxable** switch (on by default) with the helper text "Turn off if no tax applies to this item." Changes are recorded in the Audit trail.
+- **Medicines table:** a small pale-blue **Tax** pill under the price of taxable items, only when the clinic's tax mode isn't "No tax".
+- When a medicine is dispensed or a vaccine is given, its Taxable value is copied to the bill item.

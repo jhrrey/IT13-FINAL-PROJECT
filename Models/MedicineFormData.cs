@@ -22,6 +22,9 @@ public sealed class MedicineFormData
 
     /// <summary>Only when adding.</summary>
     public string StartingStock { get; set; }
+
+    /// <summary>Tax feature: tax applies when this medicine is sold.</summary>
+    public bool IsTaxable { get; set; } = true;
 }
 
 /// <summary>Stock in / Adjust stock panel values.</summary>

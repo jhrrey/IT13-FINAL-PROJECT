@@ -267,3 +267,22 @@ CHANGE HISTORY TAB
 RESPONSIVE
 - On smaller widths, the left menu turns into a horizontal scrollable tab row above the content, setting rows stack the input under the label, and the save bar stays at the bottom.
 ```
+
+---
+
+## 9. Tax category (added by `VetCare_Tax_Feature.md`)
+
+A new **Tax** category (icon: percent) in System settings and in the Administrator's Clinic settings. All four settings can be overridden by a clinic.
+
+| Setting | Key | Default | Allowed values |
+|---|---|---|---|
+| Tax mode | `Tax.Mode` | None | None / Added / Included (segmented choice with a short hint under each) |
+| Tax name | `Tax.Label` | VAT | Required, up to 10 characters |
+| Tax rate | `Tax.Rate` | 12 | 0–30, up to 2 decimals |
+| Consultation fee is taxable | `Tax.ConsultationTaxable` | On | On / Off |
+
+- With **No tax**, the name, rate and consultation rows are grayed out.
+- A light cyan **live preview** shows "Example: a ₱1,000.00 item" and the result (e.g. "Subtotal ₱1,000.00 + VAT ₱120.00 = Total ₱1,120.00").
+- In Clinic settings, the Administrator also enters the clinic's **Tax ID number (TIN)** at the top of the Tax category (saved in `Clinic.TIN`, optional, 9–15 digits with dashes). The Super Admin sets it in Clinic management → Edit clinic.
+- Changing the mode or rate asks first: "Change tax settings? This will apply to new bills only. Existing bills won't change." (Administrator and Super Admin).
+- Every change, including the TIN, is saved in the Audit trail (Module = Settings).

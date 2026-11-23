@@ -28,7 +28,8 @@ public sealed class SettingChange
     public DateTime ChangedAt { get; set; }
 }
 
-public enum SettingKind { Number, Toggle, Time, Money, Text, Fixed, Options }
+/// <summary>Percent: 0–Max with up to 2 decimals (Tax rate). Choice: one of <see cref="SettingDefinition.Choices"/> (text values).</summary>
+public enum SettingKind { Number, Toggle, Time, Money, Text, Fixed, Options, Percent, Choice }
 
 /// <summary>
 /// The settings list (System Settings module, section 3): label, description, category, input kind, unit,
@@ -37,12 +38,13 @@ public enum SettingKind { Number, Toggle, Time, Money, Text, Fixed, Options }
 public sealed record SettingDefinition(
     string Key, string Label, string Description, string Category, SettingKind Kind, string Default,
     double Min = 0, double Max = 0, string Unit = null, bool ClinicOverride = false, int MaxLength = 0,
-    int[] Options = null, bool NotEnforcedYet = false)
+    int[] Options = null, bool NotEnforcedYet = false, string[] Choices = null)
 {
     public string RangeText => Kind switch
     {
         SettingKind.Number => $"{Min:0}–{Max:0}",
         SettingKind.Money => $"₱{Min:N0}–₱{Max:N0}",
+        SettingKind.Percent => $"{Min:0}–{Max:0}",
         SettingKind.Text when MaxLength > 0 => $"Up to {MaxLength} characters",
         _ => null
     };
@@ -79,6 +81,11 @@ public static class SettingKeys
     public const string GuestInfoDays = "Retention.GuestInfoDays";
     public const string RejectedSignupDays = "Retention.RejectedSignupDays";
     public const string SyncLogDays = "Retention.SyncLogDays";
+    public const string AuditLogDays = "Retention.AuditLogDays";
+    public const string TaxMode = "Tax.Mode";
+    public const string TaxLabel = "Tax.Label";
+    public const string TaxRate = "Tax.Rate";
+    public const string TaxConsultationTaxable = "Tax.ConsultationTaxable";
 }
 
 public static class SettingCatalog
@@ -92,6 +99,7 @@ public static class SettingCatalog
         ("Registration", "Clinic registration", "building-2", "Who can sign up, and whether you review them first."),
         ("ClinicDefaults", "Clinic defaults", "stethoscope", "Starting values for every clinic. Clinics can set their own."),
         ("Receipts", "Receipts & numbering", "receipt", "Bill numbers and the message on printed receipts."),
+        ("Tax", "Tax", "percent", "Choose how this clinic charges tax on bills."),
         ("Retention", "Data retention", "archive", "How long VetCare keeps temporary data before clearing it.")
     };
 
@@ -106,8 +114,8 @@ public static class SettingCatalog
         new(SettingKeys.PasswordMinLength, "Minimum password length", "New and reset passwords must be at least this long.", "Security", SettingKind.Number, "8", 8, 32, "characters"),
         new(SettingKeys.PasswordRequireMix, "Require a letter and a number", "Passwords must contain at least one letter and one number.", "Security", SettingKind.Toggle, "true"),
         new(SettingKeys.SessionTimeoutMinutes, "Session timeout", "Sign out after this long without activity.", "Security", SettingKind.Number, "30", 5, 240, "minutes", ClinicOverride: true, NotEnforcedYet: true),
-        new(SettingKeys.MaxFailedLogins, "Failed logins before lock", "Lock the account after this many wrong passwords in a row.", "Security", SettingKind.Number, "5", 3, 10, "tries", NotEnforcedYet: true),
-        new(SettingKeys.LockMinutes, "Lock time", "How long a locked account waits before trying again.", "Security", SettingKind.Number, "15", 5, 120, "minutes", NotEnforcedYet: true),
+        new(SettingKeys.MaxFailedLogins, "Failed logins before lock", "Lock the account after this many wrong passwords in a row.", "Security", SettingKind.Number, "5", 3, 10, "tries"),
+        new(SettingKeys.LockMinutes, "Lock time", "How long a locked account waits before trying again.", "Security", SettingKind.Number, "15", 5, 120, "minutes"),
         new(SettingKeys.OfflineLoginMaxDays, "Offline login allowed for", "Days since the computer's last sync that offline sign-in still works.", "Security", SettingKind.Number, "7", 1, 30, "days", NotEnforcedYet: true),
         new(SettingKeys.ForceChangeAfterReset, "Force password change after reset", "People given a temporary password must set their own at the next sign-in.", "Security", SettingKind.Toggle, "true"),
 
@@ -129,9 +137,16 @@ public static class SettingCatalog
         new(SettingKeys.BillNoPrefix, "Bill number prefix", "Letters at the start of every bill number (2–5 letters).", "Receipts", SettingKind.Text, "VC", Min: 2, MaxLength: 5, ClinicOverride: true),
         new(SettingKeys.FooterMessage, "Receipt footer message", "Printed at the bottom of every receipt.", "Receipts", SettingKind.Text, "Thank you for trusting VetCare!", MaxLength: 100, ClinicOverride: true),
 
+        new(SettingKeys.TaxMode, "Tax mode", "How tax is charged on new bills. Existing bills keep the mode they were made with.", "Tax", SettingKind.Choice, Helpers.TaxModes.None, ClinicOverride: true,
+            Choices: new[] { Helpers.TaxModes.None, Helpers.TaxModes.Added, Helpers.TaxModes.Included }),
+        new(SettingKeys.TaxLabel, "Tax name", "The name printed on bills and receipts, e.g. VAT.", "Tax", SettingKind.Text, "VAT", MaxLength: 10, ClinicOverride: true),
+        new(SettingKeys.TaxRate, "Tax rate", "The percentage charged on taxable items.", "Tax", SettingKind.Percent, "12", 0, 30, "%", ClinicOverride: true),
+        new(SettingKeys.TaxConsultationTaxable, "Consultation fee is taxable", "New bills start with tax on the consultation fee. The cashier can still change it per bill.", "Tax", SettingKind.Toggle, "true", ClinicOverride: true),
+
         new(SettingKeys.GuestInfoDays, "Clear guest info of no-shows and cancellations after", "Guest names and numbers are removed after this many days.", "Retention", SettingKind.Number, "30", 7, 90, "days"),
         new(SettingKeys.RejectedSignupDays, "Remove rejected clinic sign-ups after", "Rejected sign-ups are cleared after this many days.", "Retention", SettingKind.Number, "30", 7, 90, "days"),
-        new(SettingKeys.SyncLogDays, "Keep sync logs for", "Older logs are removed; a daily total per computer is kept.", "Retention", SettingKind.Number, "90", 30, 365, "days")
+        new(SettingKeys.SyncLogDays, "Keep sync logs for", "Older logs are removed; a daily total per computer is kept.", "Retention", SettingKind.Number, "90", 30, 365, "days"),
+        new(SettingKeys.AuditLogDays, "Keep audit trail for", "Older entries are removed; Critical entries are kept twice as long.", "Retention", SettingKind.Number, "365", 90, 1095, "days")
     };
 
     public static SettingDefinition Get(string key) => All.FirstOrDefault(d => d.Key == key);
@@ -151,6 +166,8 @@ public static class SettingCatalog
             case SettingKind.Number:
             case SettingKind.Options: return value + (d.Unit == null ? string.Empty : " " + d.Unit);
             case SettingKind.Fixed: return key == SettingKeys.Currency ? "PHP (₱)" : value;
+            case SettingKind.Percent: return decimal.TryParse(value, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var p) ? Helpers.TaxHelper.RateText(p) : value;
+            case SettingKind.Choice: return key == SettingKeys.TaxMode ? Helpers.TaxModes.Label(value) : value;
             default: return value;
         }
     }

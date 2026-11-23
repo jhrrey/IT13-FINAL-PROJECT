@@ -186,10 +186,13 @@ public sealed class ServiceItemView : ContentView
     private readonly Entry _description, _quantity, _price;
     private readonly Label _descriptionError, _quantityError, _priceError, _message;
     private readonly HoverButton _save;
+    private readonly ToggleSwitch _taxable;
 
-    public ServiceItemView(BillItem item)
+    /// <param name="billHasTax">Tax feature: show the "Taxable" switch (the bill charges tax).</param>
+    public ServiceItemView(BillItem item, bool billHasTax = false)
     {
         Item = item;
+        _taxable = new ToggleSwitch("Taxable", item?.IsTaxable ?? true) { IsVisible = billHasTax };
         (_descriptionBox, _description) = PharmacyKit.TextInput("e.g. Wound dressing", maxLength: 100);
         (_quantityBox, _quantity) = PharmacyKit.TextInput("1", Keyboard.Numeric, 5);
         (_priceBox, _price) = PharmacyKit.TextInput("0.00", Keyboard.Numeric, 12, "₱");
@@ -211,7 +214,7 @@ public sealed class ServiceItemView : ContentView
         {
             Padding = new Thickness(24, 20),
             Spacing = 18,
-            Children = { new VerticalStackLayout { Children = { PharmacyKit.FieldLabel("Description *"), _descriptionBox, _descriptionError } }, pair, _message }
+            Children = { new VerticalStackLayout { Children = { PharmacyKit.FieldLabel("Description *"), _descriptionBox, _descriptionError } }, pair, _taxable, _message }
         };
         _save = new HoverButton { Text = "Save", Style = ThemeResources.Get<Style>("WorkspaceButton") };
         _save.Clicked += (s, e) => SaveRequested?.Invoke(this, EventArgs.Empty);
@@ -226,6 +229,9 @@ public sealed class ServiceItemView : ContentView
     public event EventHandler CancelRequested;
 
     public (string Description, string Quantity, string Price) Read() => (_description.Text, _quantity.Text, _price.Text);
+
+    /// <summary>Tax applies to this line (always true when the bill has no tax).</summary>
+    public bool IsTaxable => !_taxable.IsVisible || _taxable.IsOn;
 
     public void ShowResult(OperationResult result)
     {
