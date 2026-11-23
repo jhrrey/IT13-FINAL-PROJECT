@@ -36,6 +36,7 @@ hr { border: 0; border-top: 1px dashed #000; margin: 8px 0; }
         html.Append(@"<div class=""c clinic"">").Append(E(clinic?.ClinicName ?? "VetCare Clinic")).Append("</div>");
         if (!string.IsNullOrWhiteSpace(clinic?.Address)) html.Append(@"<div class=""c small"">").Append(E(clinic.Address)).Append("</div>");
         if (!string.IsNullOrWhiteSpace(clinic?.ContactNo)) html.Append(@"<div class=""c small"">Tel. ").Append(E(clinic.ContactNo)).Append("</div>");
+        if (!string.IsNullOrWhiteSpace(clinic?.Tin)) html.Append(@"<div class=""c small"">TIN: ").Append(E(clinic.Tin)).Append("</div>");   // Tax feature
         html.Append(@"<div class=""c title"">OFFICIAL RECEIPT</div>");
         html.Append(@"<div class=""c"">").Append(E(bill.NumberText)).Append("</div>");
         html.Append(@"<div class=""c small"">").Append(E(printedAt.ToString("MMM d, yyyy h:mm tt", System.Globalization.CultureInfo.InvariantCulture))).Append("</div>");
@@ -56,7 +57,23 @@ hr { border: 0; border-top: 1px dashed #000; margin: 8px 0; }
         }
 
         html.Append("<hr>");
+        // Tax feature: no tax lines when the bill has no tax (the receipt looks as before).
+        var tax = TaxHelper.ForBill(bill);
+        string taxLine = TaxHelper.LineLabel(TaxHelper.CurrentLabel, bill.TaxRate);
+        if (bill.TaxMode == TaxModes.Added)
+        {
+            Line(html, "Subtotal", CurrencyHelper.Peso(bill.SubtotalAmount));
+            Line(html, taxLine, CurrencyHelper.Peso(bill.TaxAmount));
+        }
         html.Append(@"<div class=""row total""><span>TOTAL</span><span>").Append(E(CurrencyHelper.Peso(bill.TotalAmount))).Append("</span></div>");
+        if (bill.HasTax)
+        {
+            html.Append(@"<div class=""small"">");
+            Line(html, "Taxable sales", CurrencyHelper.Peso(tax.TaxableSales));
+            if (bill.TaxMode == TaxModes.Included) Line(html, taxLine, CurrencyHelper.Peso(bill.TaxAmount));
+            Line(html, "Non-taxable sales", CurrencyHelper.Peso(tax.NonTaxableSales));
+            html.Append("</div><hr>");
+        }
         foreach (var p in bill.Payments)
         {
             string label = p.PaymentMethod + (string.IsNullOrEmpty(p.ReferenceNo) ? string.Empty : " #" + p.ReferenceNo) + " " + p.PaymentDate.ToString("MM/dd");

@@ -70,6 +70,18 @@ public sealed class SettingController
     {
         if (!Allowed) return OperationResult.Fail("You can’t change settings.");
         var errors = new Dictionary<string, string>();
+
+        // Tax feature: the clinic's TIN is a Clinic column, saved separately (Administrator only).
+        string tin = null;
+        bool tinChanged = changes.TryGetValue(SystemSettingsPage.TinKey, out tin);
+        if (tinChanged)
+        {
+            tin = tin?.Trim() ?? string.Empty;
+            if (!ClinicMode) errors[SystemSettingsPage.TinKey] = "Set the TIN in Clinic management → Edit clinic.";
+            else if (TinProblem(tin) is string tinProblem) errors[SystemSettingsPage.TinKey] = tinProblem;
+            changes = changes.Where(c => c.Key != SystemSettingsPage.TinKey).ToDictionary(c => c.Key, c => c.Value);
+        }
+
         foreach (var (key, value) in changes)
         {
             var def = SettingCatalog.Get(key);
@@ -85,9 +97,37 @@ public sealed class SettingController
         if (errors.Count > 0) return OperationResult.Invalid(errors);
         if (!await ClinicController.IsOnlineAsync()) return OperationResult.Fail("Connect to the internet to save settings.");   // rule 8
 
-        await _settings.SaveAsync(changes, _session.UserId, ClinicMode ? _session.ClinicId : null);                              // rule 6
+        if (changes.Count > 0) await _settings.SaveAsync(changes, _session, ClinicMode ? _session.ClinicId : null);        // rule 6
+        if (tinChanged) await SaveTinAsync(tin);
         await SettingsCache.LoadAsync(_session.ClinicId);
         return OperationResult.Success("Settings saved. Clinic computers will update on their next sync.");
+    }
+
+    // Tax feature: the clinic's TIN -------------------------------------------------------------------------------------
+
+    private string _clinicTin;
+
+    /// <summary>Empty is allowed (not every clinic is tax-registered); otherwise 9–15 digits, dashes or spaces between.</summary>
+    public static string TinProblem(string tin)
+    {
+        if (string.IsNullOrWhiteSpace(tin)) return null;
+        if (tin.Length > 20 || tin.Any(ch => !char.IsDigit(ch) && ch != '-' && ch != ' ')) return "Use digits and dashes only, e.g. 000-000-000-000";
+        int digits = tin.Count(char.IsDigit);
+        return digits is >= 9 and <= 15 ? null : "Enter 9 to 15 digits, e.g. 000-000-000-000";
+    }
+
+    /// <summary>Saves the TIN with its audit entry (Module Settings) in one transaction.</summary>
+    private async Task SaveTinAsync(string tin)
+    {
+        int clinicId = _session.ClinicId.Value;
+        string before = string.IsNullOrWhiteSpace(_clinicTin) ? null : _clinicTin;
+        string after = string.IsNullOrWhiteSpace(tin) ? null : tin;
+        var (oldJson, newJson) = AuditLogger.Changes(("TIN", before, after));
+        var audit = AuditLogger.Build(_session, AuditModules.Settings, AuditActions.Update,
+            after == null ? "Removed the clinic's TIN." : "Changed the clinic's TIN to " + after + ".", AuditSeverity.Important,
+            "Clinic", clinicId, _session.ClinicName, oldJson, newJson, clinicId: clinicId);
+        await _clinics.UpdateTinAsync(clinicId, after, audit);
+        _clinicTin = after;
     }
 
     public Task<OperationResult> ResetToDefaultAsync(string key)
@@ -106,7 +146,7 @@ public sealed class SettingController
     {
         if (!Allowed || (ClinicMode && clinicId != _session.ClinicId)) return OperationResult.Fail("You can’t change this clinic's settings.");
         if (!await ClinicController.IsOnlineAsync()) return OperationResult.Fail("Connect to the internet to save settings.");
-        await _settings.RemoveOverrideAsync(key, clinicId, _session.UserId);
+        await _settings.RemoveOverrideAsync(key, clinicId, _session);
         await SettingsCache.LoadAsync(_session.ClinicId);
         return OperationResult.Success(ClinicMode ? "Now using the VetCare default." : "Override removed. That clinic uses the default value again.");
     }
@@ -131,6 +171,13 @@ public sealed class SettingController
                 return value is "true" or "false" ? null : "Choose on or off";
             case SettingKind.Options:
                 return int.TryParse(value, out int o) && def.Options.Contains(o) ? null : "Choose one of the options";
+            case SettingKind.Percent:
+                // Tax rule 8: 0–30, up to 2 decimals.
+                if (!decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal p) || p < (decimal)def.Min || p > (decimal)def.Max || Math.Round(p, 2) != p)
+                    return $"Enter a rate from {def.Min:0} to {def.Max:0} (up to 2 decimals)";
+                return null;
+            case SettingKind.Choice:
+                return def.Choices != null && def.Choices.Contains(value) ? null : "Choose one of the options";
             case SettingKind.Text:
                 if (string.IsNullOrWhiteSpace(value)) return "Required";
                 if (def.MaxLength > 0 && value.Length > def.MaxLength) return "Use " + def.MaxLength + " characters or fewer";
@@ -155,7 +202,7 @@ public sealed class SettingController
             lines.Add("Passwords won't need a letter and a number anymore.");
         if (changes.TryGetValue(SettingKeys.OfflineLoginMaxDays, out var off) && int.TryParse(off, out int days) && days > 14)
             lines.Add("A deactivated account could keep working offline for up to " + days + " days.");
-        foreach (var key in new[] { SettingKeys.GuestInfoDays, SettingKeys.RejectedSignupDays, SettingKeys.SyncLogDays })
+        foreach (var key in new[] { SettingKeys.GuestInfoDays, SettingKeys.RejectedSignupDays, SettingKeys.SyncLogDays, SettingKeys.AuditLogDays })
         {
             if (changes.TryGetValue(key, out var v) && int.TryParse(v, out int now) && int.TryParse(Old(key), out int before) && now < before)
                 lines.Add(SettingCatalog.Get(key).Label + ": " + now + " days instead of " + before + ". Older data will be removed at the next cleanup.");
@@ -210,7 +257,8 @@ public sealed class SettingController
             _global = await _settings.GetGlobalAsync();
             var own = ClinicMode ? await _settings.GetOverridesForClinicAsync(_session.ClinicId.Value) : Array.Empty<SystemSetting>();
             var counts = ClinicMode ? new Dictionary<string, int>() : await _settings.GetOverrideCountsAsync();
-            _page.SetData(_global, own, counts);
+            if (ClinicMode) _clinicTin = (await _clinics.GetByIdAsync(_session.ClinicId.Value))?.Tin;
+            _page.SetData(_global, own, counts, _clinicTin);
             _page.SetOffline(!await ClinicController.IsOnlineAsync());
             if (StartIntent == "history" && !ClinicMode && _page.Category != SystemSettingsPage.HistoryKey) _page.OpenCategory(SystemSettingsPage.HistoryKey);
         }
@@ -223,10 +271,15 @@ public sealed class SettingController
     private async Task SaveAsync(IReadOnlyDictionary<string, string> changes)
     {
         if (changes.Count == 0) return;
-        if (!ClinicMode && RiskyMessage(changes) is string risky)                                                  // rule 7
+        string risky = ClinicMode ? null : RiskyMessage(changes);                                                    // rule 7
+        // Tax rule 9: turning tax on or off, or changing the rate, needs a confirmation (Administrator and Super Admin).
+        bool tax = changes.ContainsKey(SettingKeys.TaxMode) || changes.ContainsKey(SettingKeys.TaxRate);
+        if (risky != null || tax)
         {
+            const string taxNote = "This will apply to new bills only. Existing bills won't change.";
+            string message = tax && risky != null ? taxNote + "\n\n" + risky : tax ? taxNote : risky;
             _pendingConfirm = () => SaveConfirmedAsync(changes);
-            await _host.Dialog.ShowConfirmAsync("Save these changes?", risky, "Yes, save", danger: false, icon: "triangle-alert");
+            await _host.Dialog.ShowConfirmAsync(tax && risky == null ? "Change tax settings?" : "Save these changes?", message, "Yes, save", danger: false, icon: "triangle-alert");
             return;
         }
         await SaveConfirmedAsync(changes);

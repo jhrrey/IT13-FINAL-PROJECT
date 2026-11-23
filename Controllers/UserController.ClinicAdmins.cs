@@ -97,6 +97,7 @@ public sealed partial class UserController
         var duplicate = await DuplicateErrorsAsync(data.Username.Trim(), data.Email.Trim().ToLowerInvariant(), existing.UserId);
         if (duplicate.Count > 0) return OperationResult.Invalid(duplicate);
 
+        var before = Snapshot(existing);
         existing.FirstName = data.FirstName.Trim();
         existing.LastName = data.LastName.Trim();
         existing.Username = data.Username.Trim();
@@ -106,6 +107,7 @@ public sealed partial class UserController
         try
         {
             await _users.UpdateAsync(existing);
+            await LogUserEditAsync(before, existing);
             return OperationResult.Success(existing.FullName + " was updated.");
         }
         catch (SqlException ex) when (IsDuplicateKey(ex))
@@ -123,7 +125,8 @@ public sealed partial class UserController
         if (!await IsOnlineAsync()) return (OperationResult.Fail("Connect to the internet to reset a password."), null); // rule 12
 
         string password = PasswordGenerator.Generate();
-        await _users.UpdatePasswordAsync(userId, PasswordHasher.Hash(password), mustChange: SettingsCache.GetBool(SettingKeys.ForceChangeAfterReset));
+        await _users.UpdatePasswordAsync(userId, PasswordHasher.Hash(password), mustChange: SettingsCache.GetBool(SettingKeys.ForceChangeAfterReset),
+            audit: ResetAudit(admin));
         return (OperationResult.Success("Password reset for " + admin.FullName + "."), password);
     }
 
@@ -133,7 +136,7 @@ public sealed partial class UserController
         var fresh = await _users.GetByIdAsync(admin.UserId);
         if (fresh == null) return OperationResult.Fail("This admin no longer exists.");
         if (!active && fresh.IsActive && await IsOnlyActiveAdminAsync(fresh)) return OperationResult.Fail(OnlyAdminMessage(fresh)); // rule 7
-        await _users.SetStatusAsync(fresh.UserId, active ? AccountStatus.Active : AccountStatus.Inactive); // rules 8, 10
+        await _users.SetStatusAsync(fresh.UserId, active ? AccountStatus.Active : AccountStatus.Inactive, StatusAudit(fresh, active)); // rules 8, 10
         return OperationResult.Success(fresh.FullName + (active ? " was activated." : " was deactivated."));
     }
 
@@ -239,6 +242,7 @@ public sealed partial class UserController
 
         var view = new AdminDetailsView(admin);
         view.CloseRequested += async (s, e) => await _adminHost.Panel.HideAsync();
+        view.ActivityRequested += (s, e) => OpenActivity?.Invoke(admin.UserId);
         view.EditRequested += async (s, e) => await OpenAdminFormAsync(admin, null);
         view.ResetPasswordRequested += async (s, e) => await OpenResetPasswordAsync(admin);
         view.StatusChangeRequested += async (s, e) => await ConfirmAdminStatusAsync(admin, !admin.IsActive);

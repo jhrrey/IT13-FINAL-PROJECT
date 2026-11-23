@@ -46,8 +46,8 @@ VALUES (@C, @M, 'Vaccine Used', -1, @R, 'Vaccine given', @U);", connection, tx))
         if (billId != null)
         {
             await using (var c = new SqlCommand(@"
-INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal)
-SELECT @B, MedicineID, 'Vaccine', LEFT(MedicineName + ' – Dose ' + CAST(@Dose AS varchar(5)), 100), 1, UnitPrice, UnitPrice
+INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal, IsTaxable)
+SELECT @B, MedicineID, 'Vaccine', LEFT(MedicineName + ' – Dose ' + CAST(@Dose AS varchar(5)), 100), 1, UnitPrice, UnitPrice, IsTaxable
 FROM Medicine WHERE MedicineID = @M;", connection, tx))
             {
                 c.Parameters.AddWithValue("@B", billId.Value);
@@ -94,14 +94,15 @@ WHERE BillItemID = (SELECT TOP 1 BillItemID FROM BillItem
 
     /// <summary>Adds a dispensed medicine to the visit's open bill (Billing rule 7). No open bill: nothing to do yet.</summary>
     public static async Task AddItemAsync(SqlConnection connection, SqlTransaction tx, int clinicId, int appointmentId,
-        int? medicineId, string itemType, string description, int quantity, decimal unitPrice)
+        int? medicineId, string itemType, string description, int quantity, decimal unitPrice, bool isTaxable = true)
     {
         int? billId = await OpenBillAsync(connection, tx, appointmentId);
         if (billId == null) return;
         await using (var c = new SqlCommand(@"
-INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal)
-VALUES (@B, @M, @Type, @Description, @Q, @Price, @Subtotal);", connection, tx))
+INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal, IsTaxable)
+VALUES (@B, @M, @Type, @Description, @Q, @Price, @Subtotal, @Taxable);", connection, tx))
         {
+            c.Parameters.AddWithValue("@Taxable", isTaxable);
             c.Parameters.AddWithValue("@B", billId.Value);
             c.Parameters.AddWithValue("@M", (object)medicineId ?? DBNull.Value);
             c.Parameters.AddWithValue("@Type", itemType);
@@ -126,15 +127,26 @@ WHERE AppointmentID = @A AND IsDeleted = 0 AND Status IN ('Unpaid', @Partial) OR
     }
 
     /// <summary>
-    /// Billing rules 4 and 11: Total = sum of the item subtotals; the status follows the payments
-    /// (Unpaid = none, Partial = some, Paid = nothing left). A Void bill is left alone.
+    /// Billing rules 4 and 11 and the Tax feature: subtotal, tax and total from the items, using the bill's own
+    /// TaxMode and TaxRate (copied when it was created, Tax rules 2–3); tax is rounded once per bill, the same formula
+    /// as <see cref="Helpers.TaxHelper"/>. The status follows the payments (Unpaid = none, Partial = some, Paid =
+    /// nothing left). A Void bill is left alone.
     /// </summary>
     internal static async Task RecomputeAsync(SqlConnection connection, SqlTransaction tx, int billId)
     {
         await using var c = new SqlCommand(@"
-DECLARE @Total decimal(10,2) = (SELECT ISNULL(SUM(Subtotal), 0) FROM BillItem WHERE BillID = @B AND IsDeleted = 0);
-DECLARE @Paid decimal(10,2) = (SELECT ISNULL(SUM(AmountPaid), 0) FROM Payment WHERE BillID = @B AND IsDeleted = 0);
-UPDATE Bill SET TotalAmount = @Total,
+DECLARE @Sum decimal(12,2), @Taxable decimal(12,2), @Mode varchar(10), @Rate decimal(5,2), @Tax decimal(12,2), @Total decimal(12,2);
+SELECT @Sum = ISNULL(SUM(Subtotal), 0), @Taxable = ISNULL(SUM(CASE WHEN IsTaxable = 1 THEN Subtotal ELSE 0 END), 0)
+FROM BillItem WHERE BillID = @B AND IsDeleted = 0;
+SELECT @Mode = TaxMode, @Rate = TaxRate FROM Bill WHERE BillID = @B;
+SET @Tax = CASE WHEN @Taxable <= 0 OR @Rate <= 0 THEN 0
+                WHEN @Mode = 'Added' THEN ROUND(@Taxable * @Rate / 100, 2)
+                WHEN @Mode = 'Included' THEN ROUND(@Taxable - @Taxable / (1 + @Rate / 100), 2)
+                ELSE 0 END;
+SET @Total = CASE WHEN @Mode = 'Added' THEN @Sum + @Tax ELSE @Sum END;
+DECLARE @Paid decimal(12,2) = (SELECT ISNULL(SUM(AmountPaid), 0) FROM Payment WHERE BillID = @B AND IsDeleted = 0);
+UPDATE Bill SET TotalAmount = @Total, TaxAmount = @Tax,
+       SubtotalAmount = CASE WHEN @Mode = 'Included' THEN @Sum - @Tax ELSE @Sum END,
        Status = CASE WHEN @Paid <= 0 THEN 'Unpaid' WHEN @Paid >= @Total THEN 'Paid' ELSE 'Partial' END,
        UpdatedAt = SYSDATETIME()
 WHERE BillID = @B AND Status <> 'Void';", connection, tx);

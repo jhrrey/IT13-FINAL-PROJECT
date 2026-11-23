@@ -87,11 +87,17 @@ public sealed class BillingController
         {
             var (item, error) = ValidateLine(lines[i].ItemType, lines[i].Description, lines[i].Quantity, lines[i].UnitPrice);
             if (error != null) errors["line:" + i] = error;
-            else items.Add(item);
+            else { item.IsTaxable = lines[i].IsTaxable; items.Add(item); }
         }
         if (errors.Count > 0) return (OperationResult.Invalid(errors), 0);
 
-        var (result, billId) = await _billing.CreateAsync(ClinicId, appointmentId, items, _session.UserId, DateTime.Now);
+        // Tax rules 1–2: the system calculates the tax; the bill keeps the clinic's mode and rate from now on.
+        var (result, billId) = await _billing.CreateAsync(ClinicId, appointmentId, items, _session.UserId, DateTime.Now,
+            TaxHelper.CurrentMode, TaxHelper.CurrentRate);
+        if (result == CreateBillResult.Created)
+            await LogBillAsync(AuditActions.Create, "Created a bill for visit #" + appointmentId + " (" + items.Count
+                + (items.Count == 1 ? " service line, " : " service lines, ") + CurrencyHelper.Peso(items.Sum(i => i.UnitPrice * i.Quantity)) + " before medicines).",
+                AuditSeverity.Info, billId);
         return result switch
         {
             CreateBillResult.Created => (OperationResult.Success("Bill created."), billId),
@@ -117,14 +123,15 @@ public sealed class BillingController
     }
 
     /// <summary>Rule 8: add a service to an Unpaid bill.</summary>
-    public Task<OperationResult> AddServiceItemAsync(int billId, string description, string quantity, string price) =>
-        SaveItemAsync(billId, null, description, quantity, price);
+    /// <remarks>Tax rule 3: the item uses the bill's own tax mode and rate (recomputed in the repository).</remarks>
+    public Task<OperationResult> AddServiceItemAsync(int billId, string description, string quantity, string price, bool isTaxable = true) =>
+        SaveItemAsync(billId, null, description, quantity, price, isTaxable);
 
     /// <summary>Rule 8: edit a consultation / service line of an Unpaid bill.</summary>
-    public Task<OperationResult> UpdateServiceItemAsync(int billId, BillItem item, string description, string quantity, string price) =>
-        SaveItemAsync(billId, item, description, quantity, price);
+    public Task<OperationResult> UpdateServiceItemAsync(int billId, BillItem item, string description, string quantity, string price, bool isTaxable = true) =>
+        SaveItemAsync(billId, item, description, quantity, price, isTaxable);
 
-    private async Task<OperationResult> SaveItemAsync(int billId, BillItem existing, string description, string quantity, string price)
+    private async Task<OperationResult> SaveItemAsync(int billId, BillItem existing, string description, string quantity, string price, bool isTaxable)
     {
         if (!CanManage) return OperationResult.Fail("Only Cashier/Staff can change bills.");
         if (existing != null && !existing.IsEditable) return OperationResult.Fail("Medicine and vaccine items can't be changed here.");   // rule 6
@@ -137,7 +144,23 @@ public sealed class BillingController
             return OperationResult.Invalid(new Dictionary<string, string> { [field] = error });
         }
         if (existing != null) item.BillItemId = existing.BillItemId;
+        item.IsTaxable = isTaxable;
         var result = existing == null ? await _billing.AddItemAsync(ClinicId, billId, item) : await _billing.UpdateItemAsync(ClinicId, billId, item);
+        if (result == BillChangeResult.Saved)
+        {
+            if (existing == null)
+                await LogBillAsync(AuditActions.Update, "Added " + item.Description + " (" + item.Quantity + " × " + CurrencyHelper.Peso(item.UnitPrice) + ") to the bill.",
+                    AuditSeverity.Info, billId);
+            else
+            {
+                var (oldJson, newJson) = AuditLogger.Changes(("Description", existing.Description, item.Description),
+                    ("Quantity", existing.Quantity, item.Quantity), ("Unit price", existing.UnitPrice, item.UnitPrice),
+                    ("Taxable", existing.IsTaxable, item.IsTaxable));
+                if (oldJson != null)
+                    await LogBillAsync(AuditActions.Update, "Edited the bill item " + item.Description + " (" + AuditLogger.ChangedList(newJson) + ").",
+                        AuditSeverity.Important, billId, oldJson, newJson);
+            }
+        }
         return Changed(result, existing == null ? "Service added." : "Item saved.");
     }
 
@@ -146,8 +169,18 @@ public sealed class BillingController
     {
         if (!CanManage) return OperationResult.Fail("Only Cashier/Staff can change bills.");
         if (!item.IsEditable) return OperationResult.Fail("Medicine and vaccine items can't be removed here.");
-        return Changed(await _billing.RemoveItemAsync(ClinicId, billId, item.BillItemId), "Item removed.");
+        var removed = await _billing.RemoveItemAsync(ClinicId, billId, item.BillItemId);
+        if (removed == BillChangeResult.Saved)
+            await LogBillAsync(AuditActions.Update, "Removed " + item.Description + " (" + CurrencyHelper.Peso(item.UnitPrice * item.Quantity) + ") from the bill.",
+                AuditSeverity.Important, billId);
+        return Changed(removed, "Item removed.");
     }
+
+    // Audit trail -----------------------------------------------------------------------------------------------------
+
+    private Task LogBillAsync(string action, string summary, string severity, int billId, string oldValues = null, string newValues = null, string label = null) =>
+        AuditLogger.LogAsync(_session, AuditModules.Billing, action, summary, severity, "Bill", billId > 0 ? billId : null,
+            label ?? "Bill #" + billId, oldValues, newValues);
 
     private static OperationResult Changed(BillChangeResult result, string success) => result switch
     {
@@ -190,6 +223,13 @@ public sealed class BillingController
 
         var (result, status) = await _billing.ReceivePaymentAsync(ClinicId, bill.BillId, amount, method,
             method == PaymentMethods.Cash ? null : input.ReferenceNo.Trim(), _session.UserId);
+        if (result == PaymentResult.Saved)
+        {
+            var (oldJson, newJson) = AuditLogger.Changes(("Paid", bill.Paid, bill.Paid + amount), ("Status", bill.Status, status));
+            await LogBillAsync(AuditActions.Create, "Received " + CurrencyHelper.Peso(amount) + " by " + method + " for " + bill.NumberText
+                + (method == PaymentMethods.Cash ? "" : " (ref. " + input.ReferenceNo.Trim() + ")") + ". Bill is now " + status + ".",
+                AuditSeverity.Important, bill.BillId, oldJson, newJson, bill.NumberText);
+        }
         return result switch
         {
             PaymentResult.Saved => (OperationResult.Success("Payment received. Bill is now " + status + "."), change),
@@ -205,7 +245,11 @@ public sealed class BillingController
         if (!CanManage) return OperationResult.Fail("Only Cashier/Staff can void bills.");
         if (!bill.CanVoid) return OperationResult.Fail("This bill already has payments, so it can't be voided.");
         if (reason?.Trim().Length > 255) return OperationResult.Invalid(new Dictionary<string, string> { [VoidReasonField] = "Use 255 characters or fewer." });
-        return await _billing.VoidAsync(ClinicId, bill.BillId, reason) == BillChangeResult.Saved
+        var (oldJson, newJson) = AuditLogger.Changes(("Status", bill.Status, BillStatuses.Void));
+        var audit = AuditLogger.Build(_session, AuditModules.Billing, AuditActions.Void,
+            "Voided " + bill.NumberText + " (" + CurrencyHelper.Peso(bill.TotalAmount) + ")" + (string.IsNullOrWhiteSpace(reason) ? "." : ". Reason: " + reason.Trim()),
+            AuditSeverity.Critical, "Bill", bill.BillId, bill.NumberText, oldJson, newJson);
+        return await _billing.VoidAsync(ClinicId, bill.BillId, reason, audit) == BillChangeResult.Saved                       // Audit rule 2
             ? OperationResult.Success(bill.NumberText + " voided.")
             : OperationResult.Fail("This bill already has payments, so it can't be voided.");
     }
@@ -343,7 +387,7 @@ public sealed class BillingController
                 return;
             }
 
-            var page = new CreateBillPage(draft);
+            var page = new CreateBillPage(draft, TaxHelper.CurrentMode, TaxHelper.CurrentRate, TaxHelper.CurrentLabel, TaxHelper.ConsultationTaxable);
             page.BackRequested += async (s, e) => await BackToListAsync();
             page.SaveRequested += async (s, pay) =>
             {
@@ -405,17 +449,18 @@ public sealed class BillingController
     private async Task OpenItemAsync(Bill bill, BillItem item)
     {
         if (!CanManage) return;
-        var view = new ServiceItemView(item);
+        var view = new ServiceItemView(item, bill.HasTax);
         view.CancelRequested += async (s, e) => await _host.Panel.HideAsync();
         view.SaveRequested += async (s, e) =>
         {
             var (description, quantity, price) = view.Read();
+            bool taxable = view.IsTaxable;
             view.SetBusy(true);
             try
             {
                 var result = item == null
-                    ? await AddServiceItemAsync(bill.BillId, description, quantity, price)
-                    : await UpdateServiceItemAsync(bill.BillId, item, description, quantity, price);
+                    ? await AddServiceItemAsync(bill.BillId, description, quantity, price, taxable)
+                    : await UpdateServiceItemAsync(bill.BillId, item, description, quantity, price, taxable);
                 if (!result.Ok) { view.ShowResult(result); return; }
                 await _host.Panel.HideAsync();
                 _toast.Show(result.Message);
@@ -535,6 +580,7 @@ public sealed class BillingController
             string path = Path.Combine(FileSystem.CacheDirectory, "VetCare-receipt-" + bill.NumberText + ".html");
             await File.WriteAllTextAsync(path, html);
             await Launcher.Default.OpenAsync(new OpenFileRequest("Print", new ReadOnlyFile(path)));
+            await LogBillAsync(AuditActions.Print, "Printed the receipt for " + bill.NumberText + ".", AuditSeverity.Info, bill.BillId, label: bill.NumberText);
         }
         catch (SqlException)
         {

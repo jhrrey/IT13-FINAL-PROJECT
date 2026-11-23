@@ -118,6 +118,9 @@ public sealed class PetController
 
         pet.SyncStatus = SyncStatuses.Synced;
         await _pets.InsertAsync(pet);
+        await AuditLogger.LogAsync(_session, AuditModules.Pet, AuditActions.Create,
+            "Registered pet " + pet.PetName + (string.IsNullOrEmpty(pet.Species) ? "" : " (" + pet.Species + ")") + ".",
+            AuditSeverity.Info, "Pet", pet.PetId == 0 ? null : pet.PetId, pet.PetName);
         return OperationResult.Success(pet.PetName + " was added.");
     }
 
@@ -132,6 +135,19 @@ public sealed class PetController
             return OwnerNotInClinic();
 
         if (!await _pets.UpdateAsync(ClinicId, pet)) return OperationResult.Fail("This pet was archived or no longer exists.");
+        var (oldJson, newJson) = AuditLogger.Changes(
+            ("Name", existing.PetName, pet.PetName),
+            ("Species", existing.Species, pet.Species),
+            ("Breed", existing.Breed, pet.Breed),
+            ("Sex", existing.Sex, pet.Sex),
+            ("Birth date", existing.BirthDate, pet.BirthDate),
+            ("Color", existing.Color, pet.Color),
+            ("Weight", existing.Weight, pet.Weight),
+            ("Owner ID", existing.OwnerId, pet.OwnerId));
+        if (oldJson != null)
+            await AuditLogger.LogAsync(_session, AuditModules.Pet, AuditActions.Update,
+                (pet.OwnerId != existing.OwnerId ? "Edited and transferred pet " : "Edited pet ") + pet.PetName + " (" + AuditLogger.ChangedList(newJson) + ").",
+                AuditSeverity.Important, "Pet", pet.PetId, pet.PetName, oldJson, newJson);
         return OperationResult.Success(pet.PetName + " was updated.");
     }
 
@@ -144,6 +160,10 @@ public sealed class PetController
         if (!await _pets.OwnerInClinicAsync(ClinicId, newOwnerId)) return OwnerNotInClinic();
 
         await _pets.TransferAsync(ClinicId, petId, newOwnerId);
+        var (oldJson, newJson) = AuditLogger.Changes(("Owner ID", existing.OwnerId, newOwnerId));
+        await AuditLogger.LogAsync(_session, AuditModules.Pet, AuditActions.Update,
+            "Transferred " + existing.PetName + " from " + PersonName.Join(existing.OwnerFirstName, existing.OwnerLastName) + " to another owner.",
+            AuditSeverity.Important, "Pet", petId, existing.PetName, oldJson, newJson);
         return OperationResult.Success(existing.PetName + " was transferred.");
     }
 
@@ -157,6 +177,8 @@ public sealed class PetController
         if (stats.HasUpcomingAppointment) return OperationResult.Fail(UpcomingAppointmentMessage(existing));
 
         await _pets.ArchiveAsync(ClinicId, petId);                                        // rule 7
+        await AuditLogger.LogAsync(_session, AuditModules.Pet, AuditActions.Archive, "Archived pet " + existing.PetName + ".",
+            AuditSeverity.Important, "Pet", petId, existing.PetName);
         return OperationResult.Success(existing.PetName + " was archived.");
     }
 

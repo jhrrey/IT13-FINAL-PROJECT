@@ -14,7 +14,7 @@ public static class PageKit
 {
     // Cards ----------------------------------------------------------------------------------
 
-    /// <summary>Summary card: 44px icon circle, big number (28px Nunito 800) and a gray label.</summary>
+    /// <summary>Summary card: 44px icon circle on the left; big number (28px Nunito 800) and a gray label on the right.</summary>
     public static View SummaryCard(string icon, string circleKey, string value, string label, string iconColorKey = "Navy")
     {
         // A Grid (not a horizontal stack) so long labels wrap inside the card instead of being cut off.
@@ -37,8 +37,8 @@ public static class PageKit
             VerticalOptions = LayoutOptions.Center,
             Children =
             {
-                new Label { Text = value, FontFamily = "NunitoExtraBold", FontSize = 28, TextColor = ThemeResources.Color("Navy") },
-                new Label { Text = label, FontSize = 14, TextColor = ThemeResources.Color("BodyText"), LineBreakMode = LineBreakMode.WordWrap }
+                new Label { Text = value, FontFamily = "NunitoExtraBold", FontSize = 28, TextColor = ThemeResources.Color("Navy"), HorizontalTextAlignment = TextAlignment.End },
+                new Label { Text = label, FontSize = 14, TextColor = ThemeResources.Color("BodyText"), LineBreakMode = LineBreakMode.WordWrap, HorizontalTextAlignment = TextAlignment.End }
             }
         }, 1, 0);
 

@@ -48,6 +48,9 @@ public partial class UserDetailsView : ContentView
         HandCursor.Apply(CloseButton);
     }
 
+    /// <summary>Adds "View activity" (Audit trail filtered to this user) under the rows.</summary>
+    public void ShowActivityLink(Action onTap) => Rows.Children.Add(SuperAdmin.AdminDetailsView.ActivityLink(onTap));
+
     public event EventHandler EditRequested;
     public event EventHandler ResetPasswordRequested;
     public event EventHandler StatusChangeRequested;

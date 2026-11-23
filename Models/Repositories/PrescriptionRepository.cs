@@ -192,8 +192,9 @@ WHERE x.IsDeleted = 0 AND a.Status = 'Completed';";
             DateTime? expiry;
             decimal price;
             string name, unit;
+            bool taxable;
             await using (var c = new SqlCommand(@"
-SELECT x.MedicineID, x.Quantity, x.IsDispensed, a.AppointmentID, x.RecordID, m.StockQty, m.ExpiryDate, m.UnitPrice, m.MedicineName, m.Unit
+SELECT x.MedicineID, x.Quantity, x.IsDispensed, a.AppointmentID, x.RecordID, m.StockQty, m.ExpiryDate, m.UnitPrice, m.MedicineName, m.Unit, m.IsTaxable
 FROM Prescription x WITH (UPDLOCK)
 JOIN MedicalRecord r ON r.RecordID = x.RecordID AND r.IsDeleted = 0
 JOIN Appointment a ON a.AppointmentID = r.AppointmentID AND a.ClinicID = @C AND a.Status = 'Completed'
@@ -214,6 +215,7 @@ WHERE x.PrescriptionID = @P AND x.IsDeleted = 0;", connection, tx))
                 price = r.GetDecimal(7);
                 name = r.GetString(8);
                 unit = r.GetString(9);
+                taxable = r.GetBoolean(10);
             }
 
             DispenseResult? refused = dispensed ? DispenseResult.AlreadyDispensed
@@ -236,7 +238,7 @@ UPDATE Medicine SET StockQty = StockQty - @Q, UpdatedAt = GETDATE(), SyncStatus 
             await MedicineRepository.LogAsync(connection, tx, clinicId, medicineId, "Dispensed", -quantity,
                 "Prescription #" + prescriptionId, userId, recordId);
             await VisitCharges.AddItemAsync(connection, tx, clinicId, appointmentId, medicineId, "Medicine",
-                name + " × " + quantity + " " + unit, quantity, price);
+                name + " × " + quantity + " " + unit, quantity, price, taxable);
 
             await tx.CommitAsync();
             return DispenseResult.Saved;

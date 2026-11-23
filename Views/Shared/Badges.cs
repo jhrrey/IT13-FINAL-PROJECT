@@ -1,5 +1,6 @@
 using Microsoft.Maui.Controls.Shapes;
 using VetCare.Models;
+using VetCare.Models.Entities;
 using VetCare.Models.Navigation;
 using VetCare.Views.Controls;
 
@@ -261,6 +262,34 @@ public static class Badges
             Content = new Label { Text = status ?? "—", FontFamily = "DMSansBold", FontSize = 11, TextColor = ThemeResources.Color(fg) }
         };
     }
+
+    /// <summary>
+    /// Audit action (Audit trail, section 9): Create / Approve mint, Update pale blue, Archive / Restore light gray,
+    /// Void / Deactivate / Reset / Reject light red, Login / Logout light cyan, Print / Export amber.
+    /// </summary>
+    public static View AuditAction(string action)
+    {
+        var (bg, fg) = action switch
+        {
+            AuditActions.Create or AuditActions.Approve or AuditActions.Activate => ("Mint", "Success"),
+            AuditActions.Update or AuditActions.Adjust => ("PaleBlue", "Navy"),
+            AuditActions.Archive or AuditActions.Restore or AuditActions.Cleanup => ("NeutralSoft", "BodyText"),
+            AuditActions.Void or AuditActions.Deactivate or AuditActions.Reset or AuditActions.Reject or AuditActions.Locked => ("DangerSoft", "DangerHover"),
+            AuditActions.LoginFailed => ("WarningSoft", "Warning"),
+            AuditActions.Login or AuditActions.Logout => ("CyanSoft", "Navy"),
+            AuditActions.Print or AuditActions.Export => ("WarningSoft", "Warning"),
+            _ => ("NeutralSoft", "BodyText")
+        };
+        return Pill(AuditActions.Label(action), fg, bg);
+    }
+
+    /// <summary>Severity: Info light gray, Important amber, Critical light red with bold red text.</summary>
+    public static View AuditSeverity(string severity) => severity switch
+    {
+        Models.Entities.AuditSeverity.Critical => IconPill("Critical", "triangle-alert", ("DangerSoft", "Danger")),
+        Models.Entities.AuditSeverity.Important => Pill("Important", "Warning", "WarningSoft"),
+        _ => Pill("Info", "BodyText", "NeutralSoft")
+    };
 
     /// <summary>Device health: Healthy mint, Stale amber, Failing light red, Never synced pale blue, Inactive gray.</summary>
     public static View DeviceHealth(string health) => health switch

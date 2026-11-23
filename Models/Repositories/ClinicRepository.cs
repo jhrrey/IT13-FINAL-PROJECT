@@ -9,7 +9,7 @@ public sealed class ClinicRepository
 {
     private const string Columns = @"
 c.ClinicID, c.ClinicName, c.Address, c.ContactNo, c.Email, c.Status, c.DateCreated, c.ConsultationFee,
-c.Remarks, c.ApprovedBy, c.ApprovedAt, c.StatusChangedAt";
+c.Remarks, c.ApprovedBy, c.ApprovedAt, c.StatusChangedAt, c.TIN";
 
     /// <summary>The first active Administrator (or any Administrator) of the clinic, plus counts for the list.</summary>
     private const string ListColumns = Columns + @",
@@ -167,8 +167,8 @@ ORDER BY ClinicName;";
     public async Task<int> RegisterWithAdministratorAsync(Clinic clinic, User administrator, int? approvedBy = null)
     {
         const string sql = @"
-INSERT INTO Clinic (ClinicName, Address, ContactNo, Email, Status, StatusChangedAt, UpdatedAt, ApprovedBy, ApprovedAt)
-VALUES (@ClinicName, @Address, @ContactNo, @Email, @Status, GETDATE(), GETDATE(), @ApprovedBy,
+INSERT INTO Clinic (ClinicName, Address, ContactNo, Email, TIN, Status, StatusChangedAt, UpdatedAt, ApprovedBy, ApprovedAt)
+VALUES (@ClinicName, @Address, @ContactNo, @Email, @Tin, @Status, GETDATE(), GETDATE(), @ApprovedBy,
         CASE WHEN @Status = 'Active' THEN GETDATE() ELSE NULL END);
 SELECT CAST(SCOPE_IDENTITY() AS int);";
 
@@ -183,6 +183,7 @@ SELECT CAST(SCOPE_IDENTITY() AS int);";
                 command.Parameters.AddWithValue("@Address", (object)clinic.Address ?? DBNull.Value);
                 command.Parameters.AddWithValue("@ContactNo", (object)clinic.ContactNo ?? DBNull.Value);
                 command.Parameters.AddWithValue("@Email", (object)clinic.Email ?? DBNull.Value);
+                command.Parameters.AddWithValue("@Tin", string.IsNullOrWhiteSpace(clinic.Tin) ? DBNull.Value : clinic.Tin.Trim());
                 command.Parameters.AddWithValue("@Status", (object)clinic.Status ?? DBNull.Value);
                 command.Parameters.AddWithValue("@ApprovedBy", (object)approvedBy ?? DBNull.Value);
                 clinicId = (int)await command.ExecuteScalarAsync();
@@ -205,7 +206,7 @@ SELECT CAST(SCOPE_IDENTITY() AS int);";
     public async Task UpdateAsync(Clinic clinic)
     {
         const string sql = @"
-UPDATE Clinic SET ClinicName = @ClinicName, Address = @Address, ContactNo = @ContactNo, Email = @Email, UpdatedAt = GETDATE()
+UPDATE Clinic SET ClinicName = @ClinicName, Address = @Address, ContactNo = @ContactNo, Email = @Email, TIN = @Tin, UpdatedAt = GETDATE()
 WHERE ClinicID = @ID AND IsDeleted = 0;";
         await ExecuteAsync(sql, p =>
         {
@@ -214,11 +215,19 @@ WHERE ClinicID = @ID AND IsDeleted = 0;";
             p.AddWithValue("@Address", (object)clinic.Address ?? DBNull.Value);
             p.AddWithValue("@ContactNo", (object)clinic.ContactNo ?? DBNull.Value);
             p.AddWithValue("@Email", (object)clinic.Email ?? DBNull.Value);
+            p.AddWithValue("@Tin", string.IsNullOrWhiteSpace(clinic.Tin) ? DBNull.Value : clinic.Tin.Trim());
         });
     }
 
+    /// <summary>Tax feature: the Administrator sets the clinic's TIN in Clinic settings → Tax (audited in the same transaction).</summary>
+    public async Task<bool> UpdateTinAsync(int clinicId, string tin, AuditEntry audit = null) =>
+        await ScalarInTransactionAsync(@"
+UPDATE Clinic SET TIN = @Tin, UpdatedAt = GETDATE() WHERE ClinicID = @ID AND IsDeleted = 0;
+SELECT @@ROWCOUNT;",
+            p => { p.AddWithValue("@ID", clinicId); p.AddWithValue("@Tin", string.IsNullOrWhiteSpace(tin) ? DBNull.Value : tin.Trim()); }, audit) > 0;
+
     /// <summary>Approve a Pending sign-up: the clinic becomes Active and its Administrator accounts are turned on (rule 5).</summary>
-    public async Task<bool> ApproveAsync(int clinicId, int approvedBy)
+    public async Task<bool> ApproveAsync(int clinicId, int approvedBy, AuditEntry audit = null)
     {
         const string sql = @"
 DECLARE @N int;
@@ -229,31 +238,34 @@ IF @N = 1
     UPDATE [User] SET Status = 'Active', UpdatedAt = SYSUTCDATETIME()
     WHERE ClinicID = @ID AND RoleID = 2 AND IsDeleted = 0;
 SELECT @N;";
-        return await ScalarInTransactionAsync(sql, p => { p.AddWithValue("@ID", clinicId); p.AddWithValue("@By", approvedBy); }) > 0;
+        return await ScalarInTransactionAsync(sql, p => { p.AddWithValue("@ID", clinicId); p.AddWithValue("@By", approvedBy); }, audit) > 0;
     }
 
     /// <summary>Reject a Pending sign-up with a reason (rule 6). The admin account stays inactive.</summary>
-    public async Task<bool> RejectAsync(int clinicId, string reason)
+    public async Task<bool> RejectAsync(int clinicId, string reason, AuditEntry audit = null)
     {
         const string sql = @"
 UPDATE Clinic SET Status = 'Rejected', Remarks = @Reason, StatusChangedAt = GETDATE(), UpdatedAt = GETDATE()
 WHERE ClinicID = @ID AND Status = 'Pending' AND IsDeleted = 0;
 SELECT @@ROWCOUNT;";
-        return await ScalarInTransactionAsync(sql, p => { p.AddWithValue("@ID", clinicId); p.AddWithValue("@Reason", reason); }) > 0;
+        return await ScalarInTransactionAsync(sql, p => { p.AddWithValue("@ID", clinicId); p.AddWithValue("@Reason", reason); }, audit) > 0;
     }
 
     /// <summary>Deactivate (rule 7): users and devices are blocked at sign-in / sync; nothing is deleted.</summary>
-    public Task DeactivateAsync(int clinicId, string reason) =>
-        ExecuteAsync(@"
+    /// <param name="audit">Audit Trail rule 2: saved in the same transaction (Critical).</param>
+    public Task<int> DeactivateAsync(int clinicId, string reason, AuditEntry audit = null) =>
+        ScalarInTransactionAsync(@"
 UPDATE Clinic SET Status = 'Inactive', Remarks = @Reason, StatusChangedAt = GETDATE(), UpdatedAt = GETDATE()
-WHERE ClinicID = @ID AND Status = 'Active' AND IsDeleted = 0;",
-            p => { p.AddWithValue("@ID", clinicId); p.AddWithValue("@Reason", reason); });
+WHERE ClinicID = @ID AND Status = 'Active' AND IsDeleted = 0;
+SELECT @@ROWCOUNT;",
+            p => { p.AddWithValue("@ID", clinicId); p.AddWithValue("@Reason", reason); }, audit);
 
-    public Task ActivateAsync(int clinicId) =>
-        ExecuteAsync(@"
+    public Task<int> ActivateAsync(int clinicId, AuditEntry audit = null) =>
+        ScalarInTransactionAsync(@"
 UPDATE Clinic SET Status = 'Active', Remarks = NULL, StatusChangedAt = GETDATE(), UpdatedAt = GETDATE()
-WHERE ClinicID = @ID AND Status = 'Inactive' AND IsDeleted = 0;",
-            p => p.AddWithValue("@ID", clinicId));
+WHERE ClinicID = @ID AND Status = 'Inactive' AND IsDeleted = 0;
+SELECT @@ROWCOUNT;",
+            p => p.AddWithValue("@ID", clinicId), audit);
 
     /// <summary>Rejected sign-ups older than 30 days are soft-deleted, with their (inactive) users (rule 6).</summary>
     public async Task<int> PurgeRejectedAsync(DateTime now)
@@ -296,16 +308,17 @@ SELECT COUNT(*) FROM @Ids;";
                 Remarks = Text(8),
                 ApprovedBy = reader.IsDBNull(9) ? null : reader.GetInt32(9),
                 ApprovedAt = Date(10),
-                StatusChangedAt = Date(11)
+                StatusChangedAt = Date(11),
+                Tin = Text(12)
             };
             if (list)
             {
-                clinic.AdminName = Text(12);
-                clinic.AdminEmail = Text(13);
-                clinic.AdminUsername = Text(14);
-                clinic.UserCount = reader.GetInt32(15);
-                clinic.DeviceCount = reader.GetInt32(16);
-                clinic.LastSyncAt = Date(17);
+                clinic.AdminName = Text(13);
+                clinic.AdminEmail = Text(14);
+                clinic.AdminUsername = Text(15);
+                clinic.UserCount = reader.GetInt32(16);
+                clinic.DeviceCount = reader.GetInt32(17);
+                clinic.LastSyncAt = Date(18);
             }
             clinics.Add(clinic);
         }
@@ -320,7 +333,8 @@ SELECT COUNT(*) FROM @Ids;";
         await command.ExecuteNonQueryAsync();
     }
 
-    private static async Task<int> ScalarInTransactionAsync(string sql, Action<SqlParameterCollection> parameters)
+    /// <summary>Runs the SQL in a transaction; when it changed something, the audit entry is saved in the same transaction.</summary>
+    private static async Task<int> ScalarInTransactionAsync(string sql, Action<SqlParameterCollection> parameters, AuditEntry audit = null)
     {
         await using var connection = await Database.OpenAsync();
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
@@ -329,6 +343,7 @@ SELECT COUNT(*) FROM @Ids;";
             await using var command = new SqlCommand(sql, connection, transaction);
             parameters(command.Parameters);
             int result = Convert.ToInt32(await command.ExecuteScalarAsync());
+            if (result > 0 && audit != null) await AuditRepository.InsertAsync(audit, connection, transaction);
             await transaction.CommitAsync();
             return result;
         }

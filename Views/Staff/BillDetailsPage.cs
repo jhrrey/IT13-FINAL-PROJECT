@@ -120,7 +120,7 @@ public sealed class BillDetailsPage : ContentView
         {
             var grid = PageKit.RowGrid(ItemColumns, 54);
             grid.Add(CreateBillPage.TypePill(item.ItemType), 0, 0);
-            grid.Add(PageKit.Cell(item.Description), 1, 0);
+            grid.Add(PageKit.Cell(b.HasTax && !item.IsTaxable ? item.Description + " · no tax" : item.Description), 1, 0);
             grid.Add(PageKit.Cell(item.Quantity.ToString()), 2, 0);
             grid.Add(PageKit.Cell(CurrencyHelper.Peso(item.UnitPrice)), 3, 0);
             grid.Add(new Label { Text = CurrencyHelper.Peso(item.Subtotal), FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 4, 0);
@@ -220,21 +220,32 @@ public sealed class BillDetailsPage : ContentView
         {
             ColumnSpacing = 12,
             RowSpacing = 10,
-            ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) },
-            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto) }
+            ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) }
         };
-        grid.Add(Muted("Total"), 0, 0);
-        grid.Add(Amount(CurrencyHelper.Peso(b.TotalAmount), "Navy"), 1, 0);
-        grid.Add(Muted("Paid"), 0, 1);
-        grid.Add(Amount(CurrencyHelper.Peso(b.Paid), "Success"), 1, 1);
-        var line = new BoxView { HeightRequest = 1, Color = ThemeResources.Color("BorderColor") };
-        grid.Add(line, 0, 2);
-        Grid.SetColumnSpan(line, 2);
+        int at = 0;
+        void Row(View left, View right)
+        {
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            grid.Add(left, 0, at);
+            if (right != null) grid.Add(right, 1, at);
+            else Grid.SetColumnSpan(left, 2);
+            at++;
+        }
+        // Tax feature: the bill's own subtotal and tax (rounded once, saved with the bill).
+        if (b.TaxMode == TaxModes.Added)
+        {
+            Row(Muted("Subtotal"), Amount(CurrencyHelper.Peso(b.SubtotalAmount), "Navy"));
+            Row(Muted(TaxHelper.LineLabel(TaxHelper.CurrentLabel, b.TaxRate)), Amount(CurrencyHelper.Peso(b.TaxAmount), "Navy"));
+        }
+        Row(Muted("Total"), Amount(CurrencyHelper.Peso(b.TotalAmount), "Navy"));
+        if (b.TaxMode == TaxModes.Included)
+            Row(new Label { Text = "Includes " + TaxHelper.CurrentLabel + " " + CurrencyHelper.Peso(b.TaxAmount), FontSize = 13, TextColor = ThemeResources.Color("Muted"), HorizontalOptions = LayoutOptions.End }, null);
+        Row(Muted("Paid"), Amount(CurrencyHelper.Peso(b.Paid), "Success"));
+        Row(new BoxView { HeightRequest = 1, Color = ThemeResources.Color("BorderColor") }, null);
         View balance = fullyPaid
             ? Badges.Pill("Fully paid", "CompletedText", "Mint")
             : new Label { Text = CurrencyHelper.Peso(b.Balance), FontFamily = "NunitoExtraBold", FontSize = 26, TextColor = ThemeResources.Color(b.Balance > 0 ? "Orange" : "Navy") };
-        grid.Add(new Label { Text = "Balance", FontFamily = "DMSansBold", FontSize = 16, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 0, 3);
-        grid.Add(balance, 1, 3);
+        Row(new Label { Text = "Balance", FontFamily = "DMSansBold", FontSize = 16, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, balance);
         return new Border { Style = ThemeResources.Get<Style>("WorkspaceCard"), Padding = new Thickness(20, 16), VerticalOptions = LayoutOptions.Start, Content = grid };
     }
 

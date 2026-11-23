@@ -34,6 +34,9 @@ public sealed class Medicine
     /// <summary>The nearest expiry date of the current stock.</summary>
     public DateTime? ExpiryDate { get; set; }
 
+    /// <summary>Tax feature: tax applies when this is sold (on by default). Copied to the bill item.</summary>
+    public bool IsTaxable { get; set; } = true;
+
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public bool IsDeleted { get; set; }

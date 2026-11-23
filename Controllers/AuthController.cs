@@ -162,6 +162,8 @@ public sealed class AuthController
 
             if (created)
             {
+                await AuditLogger.LogAsync(null, AuditModules.User, AuditActions.Create, "Created the first Super Admin account (" + email + ").",
+                    AuditSeverity.Critical, "User", label: superAdmin.FirstName + " " + superAdmin.LastName, platform: true);
                 _card.SetFieldValue(AuthField.Email, email);
                 _card.ShowStatus(_model.Get(mode).SuccessMessage);
             }
@@ -195,9 +197,46 @@ public sealed class AuthController
         try
         {
             var user = await _users.FindByEmailAsync(email);
+
+            // Security.MaxFailedLogins / LockMinutes: a locked account waits, even with the right password.
+            if (user?.LockedUntil is DateTime lockedUntil && lockedUntil > DateTime.Now)
+            {
+                int minutes = Math.Max(1, (int)Math.Ceiling((lockedUntil - DateTime.Now).TotalMinutes));
+                _card.ShowWarning("This account is locked", "Too many failed sign-in attempts. Try again in " + minutes + (minutes == 1 ? " minute." : " minutes."));
+                await AuditLogger.LogAsync(UserSession.SignedIn(user), AuditModules.Login, AuditActions.LoginFailed,
+                    "Sign-in refused: the account is locked.", AuditSeverity.Important, "User", user.UserId, user.FullName, clinicId: user.ClinicId);
+                return;
+            }
+
             if (user == null || !PasswordHasher.Verify(password, user.PasswordHash))
             {
-                _card.ShowStatus("Incorrect email or password.");
+                if (user == null)
+                {
+                    // Unknown account: the email typed is kept so repeated guesses can be spotted.
+                    var unknown = AuditLogger.Build(null, AuditModules.Login, AuditActions.LoginFailed,
+                        "Failed sign-in attempt for an unknown email.", AuditSeverity.Important, label: email);
+                    unknown.UserName = email;
+                    await AuditLogger.WriteAsync(unknown);
+                }
+                else
+                {
+                    var (failed, locked) = await _users.RecordFailedLoginAsync(user.UserId,
+                        Math.Max(1, SettingsCache.GetInt(SettingKeys.MaxFailedLogins)), Math.Max(1, SettingsCache.GetInt(SettingKeys.LockMinutes)));
+                    var session = UserSession.SignedIn(user);
+                    await AuditLogger.LogAsync(session, AuditModules.Login, AuditActions.LoginFailed,
+                        "Failed sign-in attempt (" + Ordinal(failed) + " in a row).", AuditSeverity.Important, "User", user.UserId, user.FullName, clinicId: user.ClinicId);
+                    if (locked is DateTime until && until > DateTime.Now)
+                    {
+                        int minutes = Math.Max(1, (int)Math.Ceiling((until - DateTime.Now).TotalMinutes));
+                        await AuditLogger.LogAsync(session, AuditModules.Login, AuditActions.Locked,
+                            "Account locked for " + minutes + " minutes after " + failed + " failed sign-in attempts.", AuditSeverity.Critical,
+                            "User", user.UserId, user.FullName, clinicId: user.ClinicId);
+                        _card.ShowWarning("This account is locked", "Too many failed sign-in attempts. Try again in " + minutes + " minutes.");
+                        return;
+                    }
+                }
+                // Shown in red right under the password box.
+                _card.ShowErrors(new Dictionary<string, string> { [AuthField.Password] = "Incorrect email or password." });
                 return;
             }
 
@@ -217,10 +256,14 @@ public sealed class AuthController
             if (problem != null)
             {
                 _card.ShowWarning(title, problem, icon);
+                await AuditLogger.LogAsync(UserSession.SignedIn(user), AuditModules.Login, AuditActions.LoginFailed,
+                    "Sign-in blocked: " + problem, AuditSeverity.Important, "User", user.UserId, user.FullName, clinicId: user.ClinicId);
                 return;
             }
 
             await _users.RecordLoginAsync(user.UserId);
+            await AuditLogger.LogAsync(UserSession.SignedIn(user), AuditModules.Login, AuditActions.Login, "Signed in.",
+                AuditSeverity.Info, "User", user.UserId, user.FullName, clinicId: user.ClinicId);
             await SettingsCache.LoadAsync(user.ClinicId);   // this clinic's settings (System settings)
             _card.ClearInputs();
 
@@ -273,8 +316,13 @@ public sealed class AuthController
             return (user.ClinicName ?? "Your clinic") + " already has " + max + " computers. Turn one off in Devices & sync before adding this one.";
 
         DeviceIdentity.CurrentDeviceId = await devices.RegisterAsync(clinicId, DeviceIdentity.ComputerName, DeviceIdentity.MachineCode, DeviceIdentity.AppVersion);
+        await AuditLogger.LogAsync(UserSession.SignedIn(user), AuditModules.Sync, AuditActions.Create,
+            "Registered this computer (" + DeviceIdentity.ComputerName + ") for " + (user.ClinicName ?? "the clinic") + ".",
+            AuditSeverity.Important, "Device", DeviceIdentity.CurrentDeviceId, DeviceIdentity.ComputerName, clinicId: clinicId, platform: true);
         return null;
     }
+
+    private static string Ordinal(int n) => n + (n % 100 is 11 or 12 or 13 ? "th" : (n % 10) switch { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" });
 
     /// <summary>The warning title for a <see cref="SignInProblem"/> (clinic first, then the account).</summary>
     private static string BlockTitle(User user)
@@ -334,7 +382,9 @@ public sealed class AuthController
         _accountModal.SetBusy(true, "Saving…");
         try
         {
-            await _users.UpdatePasswordAsync(user.UserId, PasswordHasher.Hash(password), mustChange: false);
+            await _users.UpdatePasswordAsync(user.UserId, PasswordHasher.Hash(password), mustChange: false,
+                audit: AuditLogger.Build(UserSession.SignedIn(user), AuditModules.User, AuditActions.Update, "Changed their temporary password.",
+                    AuditSeverity.Important, "User", user.UserId, user.FullName, clinicId: user.ClinicId));
             _accountModal.ClearInputs();
             await CloseModalAsync();
             SignedIn?.Invoke(this, UserSession.SignedIn(user));
@@ -400,6 +450,10 @@ public sealed class AuthController
             };
 
             await _clinics.RegisterWithAdministratorAsync(clinic, administrator);
+            await AuditLogger.LogAsync(null, AuditModules.Clinic, AuditActions.Create,
+                "New clinic sign-up: " + clinic.ClinicName + (approval ? " (waiting for review)." : " (active)."),
+                AuditSeverity.Important, "Clinic", clinic.ClinicId == 0 ? null : clinic.ClinicId, clinic.ClinicName,
+                clinicId: clinic.ClinicId == 0 ? null : clinic.ClinicId, platform: true);
 
             // Back to the sign-in card with the new email filled in.
             _accountModal.ClearInputs();

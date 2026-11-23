@@ -82,6 +82,7 @@ public static class MenuCatalog
     public const string Reports = "reports";
     public const string DevicesSync = "devices-sync";
     public const string ClinicSettings = "clinic-settings";
+    public const string AuditTrail = "audit-trail";
 
     /// <summary>Opened first when the user can see it (otherwise the first visible item).</summary>
     public const string DefaultItem = ClinicDashboard;
@@ -95,15 +96,16 @@ public static class MenuCatalog
         new MenuSection("Overview",
             new ModuleItem(Dashboard, "Dashboard", "layout-dashboard", "Clinics, accounts and sync activity across the whole system at a glance.")),
 
-        new MenuSection("Clinic & team",
-            new ModuleItem(ClinicManagement, "Clinic management", "building-2", "Review new clinic registrations, approve or reject them, and manage active clinics."),
-            new ModuleItem(ClinicAdminAccounts, "Clinic admins", "user-cog", "Create and manage the Administrator account of each clinic.")),
-
         new MenuSection("Offline / online sync",
             new ModuleItem(DevicesSyncMonitoring, "Devices & sync logs", "refresh-cw", "Every clinic's computers and their offline/online sync status.")),
 
         new MenuSection("System",
-            new ModuleItem(SystemSettings, "System settings", "settings", "Settings that apply to the whole VetCare system."))
+            new ModuleItem(SystemSettings, "System settings", "settings", "Settings that apply to the whole VetCare system."),
+            new ModuleItem(AuditTrail, "Audit trail", "scroll-text", "A read-only record of platform activity.")),
+
+        new MenuSection("Clinic & team",
+            new ModuleItem(ClinicManagement, "Clinic management", "building-2", "Review new clinic registrations, approve or reject them, and manage active clinics."),
+            new ModuleItem(ClinicAdminAccounts, "Clinic admins", "user-cog", "Create and manage the Administrator account of each clinic."))
     };
 
     /// <summary>The menu for clinic roles (Administrator, Veterinarian, Cashier/Staff) and the guest preview.</summary>
@@ -111,10 +113,6 @@ public static class MenuCatalog
     {
         new MenuSection("Overview",
             new ModuleItem(ClinicDashboard, "Dashboard", "layout-dashboard", "Today's appointments, low stock, unpaid bills and activity in your clinic at a glance.")),
-
-        new MenuSection("Clinic & team",
-            new ModuleItem(UsersAndRoles, "Users & roles", "users", "Create staff accounts and choose what each role can do."),
-            new ModuleItem(ClinicSettings, "Clinic settings", "settings", "Your clinic's own fee, hours, slot length and receipt details.")),
 
         new MenuSection("Pet care",
             new ModuleItem(Owners, "Owners", "contact", "Register pet owners and keep their contact details up to date."),
@@ -132,7 +130,14 @@ public static class MenuCatalog
             new ModuleItem(Reports, "Reports", "chart-column", "Appointments, medical records, inventory and income reports.")),
 
         new MenuSection("Offline / online sync",
-            new ModuleItem(DevicesSync, "Devices & sync", "refresh-cw", "This clinic's computers and their sync history."))
+            new ModuleItem(DevicesSync, "Devices & sync", "refresh-cw", "This clinic's computers and their sync history.")),
+
+        new MenuSection("System",
+            new ModuleItem(AuditTrail, "Audit trail", "scroll-text", "A read-only record of who did what, and when.")),
+
+        new MenuSection("Clinic & team",
+            new ModuleItem(UsersAndRoles, "Users & roles", "users", "Create staff accounts and choose what each role can do."),
+            new ModuleItem(ClinicSettings, "Clinic settings", "settings", "Your clinic's own fee, hours, slot length and receipt details."))
     };
 
     private static readonly string[] PetCareAndBilling =
@@ -144,7 +149,7 @@ public static class MenuCatalog
         switch (role)
         {
             case null:
-                return ModuleAccess.Full; // guest preview shows every clinic module
+                return itemKey == AuditTrail ? ModuleAccess.Hidden : ModuleAccess.Full; // guest preview shows the clinic modules
 
             case Roles.SuperAdmin:
                 return SuperAdminSections.Any(s => s.Items.Any(i => i.Key == itemKey))
@@ -152,7 +157,7 @@ public static class MenuCatalog
                     : ModuleAccess.Hidden;
 
             case Roles.Administrator:
-                if (itemKey is ClinicDashboard or UsersAndRoles or Reports or DevicesSync or ClinicSettings) return ModuleAccess.Full;
+                if (itemKey is ClinicDashboard or UsersAndRoles or Reports or DevicesSync or ClinicSettings or AuditTrail) return ModuleAccess.Full;
                 return PetCareAndBilling.Contains(itemKey) ? ModuleAccess.ViewOnly : ModuleAccess.Hidden;
 
             case Roles.Veterinarian:

@@ -47,6 +47,9 @@ public sealed partial class UserController
         _clinics = clinics;
     }
 
+    /// <summary>"View activity": opens the Audit trail filtered to a user (set by the workspace).</summary>
+    public Action<int> OpenActivity { get; set; }
+
     // Rules -------------------------------------------------------------------------------------
 
     /// <summary>Rule 1.</summary>
@@ -142,6 +145,9 @@ public sealed partial class UserController
         try
         {
             await _users.InsertAsync(user);
+            await AuditLogger.LogAsync(_session, AuditModule, AuditActions.Create,
+                "Added " + RoleLabel(user.RoleId) + " " + user.FullName + " (" + user.Email + ").", AuditSeverity.Info,
+                "User", user.UserId == 0 ? null : user.UserId, user.FullName, clinicId: user.ClinicId);
             return OperationResult.Success(user.FullName + " was added.");
         }
         catch (SqlException ex) when (IsDuplicateKey(ex))
@@ -184,6 +190,7 @@ public sealed partial class UserController
         try
         {
             await _users.UpdateAsync(user);
+            await LogUserEditAsync(existing, user);
             return OperationResult.Success(user.FullName + " was updated.");
         }
         catch (SqlException ex) when (IsDuplicateKey(ex))
@@ -198,7 +205,8 @@ public sealed partial class UserController
         if (existing == null || !CanManage(existing)) return OperationResult.Fail("You can’t reset this user’s password.");
         if (Validator.PasswordProblem(newPassword) is string problem) return Field(UserFormData.PasswordField, problem);
 
-        await _users.UpdatePasswordAsync(userId, PasswordHasher.Hash(newPassword), mustChange: userId != _session.UserId && SettingsCache.GetBool(SettingKeys.ForceChangeAfterReset));
+        await _users.UpdatePasswordAsync(userId, PasswordHasher.Hash(newPassword), mustChange: userId != _session.UserId && SettingsCache.GetBool(SettingKeys.ForceChangeAfterReset),
+            audit: ResetAudit(existing));                                                                     // Audit rule 2: same transaction
         return OperationResult.Success("Password reset for " + existing.FullName + ".");
     }
 
@@ -212,8 +220,61 @@ public sealed partial class UserController
             await IsLastActiveAdministratorAsync(existing))                                                          // rule 8
             return OperationResult.Fail(LastAdminMessage(existing));
 
-        await _users.SetStatusAsync(userId, isActive ? AccountStatus.Active : AccountStatus.Inactive);              // rule 6
+        await _users.SetStatusAsync(userId, isActive ? AccountStatus.Active : AccountStatus.Inactive, StatusAudit(existing, isActive)); // rule 6
         return OperationResult.Success(existing.FullName + (isActive ? " was activated." : " was deactivated."));
+    }
+
+    // Audit trail ------------------------------------------------------------------------------
+
+    /// <summary>The Super Admin manages clinic admins; an Administrator manages their clinic's users.</summary>
+    private string AuditModule => _session.IsSuperAdmin ? AuditModules.ClinicAdmin : AuditModules.User;
+
+    private static string RoleLabel(int roleId) => roleId switch
+    {
+        RoleIds.SuperAdmin => "Super Admin",
+        RoleIds.Administrator => "Administrator",
+        RoleIds.Veterinarian => "Veterinarian",
+        RoleIds.CashierStaff => "Cashier/Staff",
+        _ => "user"
+    };
+
+    private static User Snapshot(User u) => new()
+    {
+        UserId = u.UserId, ClinicId = u.ClinicId, RoleId = u.RoleId, FirstName = u.FirstName, LastName = u.LastName,
+        Username = u.Username, Email = u.Email, ContactNo = u.ContactNo, Status = u.Status
+    };
+
+    /// <summary>Edit: the changed fields; a role change is Important and named in the summary.</summary>
+    private Task LogUserEditAsync(User before, User after)
+    {
+        var (oldJson, newJson) = AuditLogger.Changes(
+            ("First name", before.FirstName, after.FirstName),
+            ("Last name", before.LastName, after.LastName),
+            ("Username", before.Username, after.Username),
+            ("Email", before.Email, after.Email),
+            ("Contact no.", before.ContactNo, after.ContactNo),
+            ("Role", RoleLabel(before.RoleId), RoleLabel(after.RoleId)),
+            ("Status", before.Status, after.Status));
+        if (oldJson == null) return Task.CompletedTask;
+        bool roleChanged = before.RoleId != after.RoleId;
+        string summary = roleChanged
+            ? "Changed " + after.FullName + "'s role from " + RoleLabel(before.RoleId) + " to " + RoleLabel(after.RoleId) + "."
+            : "Edited " + after.FullName + " (" + AuditLogger.ChangedList(newJson) + ").";
+        return AuditLogger.LogAsync(_session, AuditModule, AuditActions.Update, summary, AuditSeverity.Important,
+            "User", after.UserId, after.FullName, oldJson, newJson, clinicId: after.ClinicId ?? before.ClinicId);
+    }
+
+    /// <summary>Saved with the new password (the password itself is never recorded).</summary>
+    private AuditEntry ResetAudit(User user) =>
+        AuditLogger.Build(_session, AuditModule, AuditActions.Reset, "Reset the password of " + user.FullName + ".",
+            AuditSeverity.Critical, "User", user.UserId, user.FullName, clinicId: user.ClinicId);
+
+    private AuditEntry StatusAudit(User user, bool active)
+    {
+        var (oldJson, newJson) = AuditLogger.Changes(("Status", user.Status, active ? AccountStatus.Active : AccountStatus.Inactive));
+        return AuditLogger.Build(_session, AuditModule, active ? AuditActions.Activate : AuditActions.Deactivate,
+            (active ? "Activated " : "Deactivated ") + user.FullName + "'s account.", AuditSeverity.Critical,
+            "User", user.UserId, user.FullName, oldJson, newJson, clinicId: user.ClinicId);
     }
 
     /// <summary>Rule 10: true when the central database can be reached.</summary>
@@ -377,6 +438,7 @@ public sealed partial class UserController
 
             var details = new UserDetailsView(fresh, _session.IsSuperAdmin, canManage, canChangeStatus: !IsSelf(fresh), reason);
             details.CloseRequested += async (s, e) => await _view.Panel.HideAsync();
+            if (OpenActivity != null) details.ShowActivityLink(() => OpenActivity(fresh.UserId));
             details.EditRequested += async (s, e) => await OpenFormAsync(fresh);
             details.ResetPasswordRequested += async (s, e) => await HandleActionAsync(fresh, UserAction.ResetPassword);
             details.StatusChangeRequested += async (s, e) =>

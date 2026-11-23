@@ -44,6 +44,7 @@ public sealed class ActionsMenuLayer : ContentView
     {
         _items.Children.Clear();
         foreach (var entry in entries) _items.Children.Add(Item(entry));
+        _menu.WidthRequest = MenuWidth;
 
         var root = Parent as VisualElement ?? this;
         var center = ViewPosition.CenterIn(anchor, root);
@@ -56,7 +57,23 @@ public sealed class ActionsMenuLayer : ContentView
         IsVisible = true;
     }
 
-    public void Hide() => IsVisible = false;
+    /// <summary>Opens <paramref name="content"/> in a wider card below <paramref name="anchor"/>, right edges lined up (the notification bell).</summary>
+    public void ShowContent(View anchor, View content, double width)
+    {
+        _items.Children.Clear();
+        _items.Children.Add(content);
+        var root = Parent as VisualElement ?? this;
+        var center = ViewPosition.CenterIn(anchor, root);
+        _menu.WidthRequest = width;
+        _menu.Margin = new Thickness(Math.Max(8, Math.Min(root.Width - width - 16, center.X - width + 40)), center.Y + 24, 0, 0);
+        IsVisible = true;
+    }
+
+    public void Hide()
+    {
+        IsVisible = false;
+        _menu.WidthRequest = MenuWidth;
+    }
 
     private View Item(MenuEntry entry)
     {

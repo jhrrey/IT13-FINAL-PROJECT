@@ -125,6 +125,17 @@ public sealed class VaccinationController
             NextDueDate = nextDue
         };
         var (result, detail) = await _vaccinations.UpdateAsync(ClinicId, changed, _session.UserId);
+        if (result == VaccinationSaveResult.Saved)
+        {
+            var (oldJson, newJson) = AuditLogger.Changes(
+                ("Vaccine", current.VaccineName, changed.VaccineName),
+                ("Dose no.", current.DoseNo, changed.DoseNo),
+                ("Next due", current.NextDueDate?.Date, changed.NextDueDate?.Date));
+            if (oldJson != null)
+                await AuditLogger.LogAsync(_session, AuditModules.Vaccination, AuditActions.Update,
+                    "Edited the " + current.VaccineName + " vaccination (" + AuditLogger.ChangedList(newJson) + ").", AuditSeverity.Important,
+                    "Vaccination", current.VaccinationId, current.VaccineName + " · " + current.DateGiven.ToString("MMM d, yyyy"), oldJson, newJson);
+        }
         return result switch
         {
             VaccinationSaveResult.Saved => OperationResult.Success("Vaccination updated."),
@@ -341,6 +352,8 @@ public sealed class VaccinationController
             if (pet == null) return;
             await OpenHtmlAsync("VetCare-vaccination-card-" + petId + ".html",
                 VaccinationPrintDocument.BuildCard(pet, vaccinations, clinic, DateTime.Now));
+            await AuditLogger.LogAsync(_session, AuditModules.Vaccination, AuditActions.Print,
+                "Printed the vaccination card of " + pet.PetName + ".", AuditSeverity.Info, "Pet", petId, pet.PetName);
         }
         catch (SqlException)
         {
@@ -356,6 +369,8 @@ public sealed class VaccinationController
             var clinic = await _clinics.GetByIdAsync(ClinicId);
             await OpenHtmlAsync("VetCare-vaccines-due.html",
                 VaccinationPrintDocument.BuildDueList(due, clinic, _page.DueFilterText, DateTime.Today, DateTime.Now));
+            await AuditLogger.LogAsync(_session, AuditModules.Vaccination, AuditActions.Print,
+                "Printed the vaccines-due list (" + _page.DueFilterText + ").", AuditSeverity.Info);
         }
         catch (SqlException)
         {

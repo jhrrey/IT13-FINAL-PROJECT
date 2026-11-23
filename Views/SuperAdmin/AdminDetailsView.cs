@@ -56,7 +56,7 @@ public sealed class AdminDetailsView : ContentView
             }
         };
 
-        var body = new VerticalStackLayout { Padding = new Thickness(24, 20), Spacing = 22, Children = { head, rows, note } };
+        var body = new VerticalStackLayout { Padding = new Thickness(24, 20), Spacing = 22, Children = { head, rows, ActivityLink(() => ActivityRequested?.Invoke(this, EventArgs.Empty)), note } };
 
         var reset = new HoverButton { Text = "Reset password", Style = ThemeResources.Get<Style>("OutlineButton"), Padding = new Thickness(14, 0) };
         reset.Clicked += (s, e) => ResetPasswordRequested?.Invoke(this, EventArgs.Empty);
@@ -89,7 +89,24 @@ public sealed class AdminDetailsView : ContentView
     }
 
     public event EventHandler CloseRequested;
+    public event EventHandler ActivityRequested;
     public event EventHandler EditRequested;
+
+    /// <summary>"View activity": opens the Audit trail filtered to this person (Audit trail, section 9).</summary>
+    public static View ActivityLink(Action onTap)
+    {
+        var link = new TextLink { Text = "View activity", FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Orange"), VerticalOptions = LayoutOptions.Center };
+        link.Clicked += (s, e) => onTap();
+        return new HorizontalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                new LucideIcon { Icon = "scroll-text", StrokeColor = ThemeResources.Color("Orange"), WidthRequest = 16, HeightRequest = 16, VerticalOptions = LayoutOptions.Center },
+                link
+            }
+        };
+    }
     public event EventHandler ResetPasswordRequested;
     public event EventHandler StatusChangeRequested;
 

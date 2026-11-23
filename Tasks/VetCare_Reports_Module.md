@@ -254,3 +254,16 @@ PRINT / PDF LAYOUT (A4, black-and-white friendly)
 RESPONSIVE
 - Report cards wrap to 2 then 1 per row, stat cards wrap to 2 per row, the charts row stacks, and the table scrolls sideways if needed.
 ```
+
+---
+
+## 8. Report #18: Sales & tax summary (added by `VetCare_Tax_Feature.md`)
+
+- **Category:** Financial. Subtitle "See your sales and the tax on them."
+- **Filters:** the date range (Today, This week, This month, custom).
+- **Cards:** Total sales, Taxable sales (before tax), Tax amount, Non-taxable sales.
+- **Charts:** sales per day (subtotal and tax stacked) and taxable vs non-taxable sales.
+- **Table by day:** Date, No. of bills, Subtotal, Tax, Total, with a TOTAL row.
+- **Note:** "Based on bills created in this period, excluding voided bills."
+- Uses each bill's saved subtotal, tax and total, so old bills are never recalculated. Bills from before tax was turned on count as non-taxable sales.
+- Only the clinic's own bills (`Session.ClinicID`); the Super Admin can't see it. Print, PDF and Excel work like the other reports.

@@ -15,6 +15,7 @@ public sealed class ClinicFormView : ContentView
     public const string AddressField = "address";
     public const string ContactField = "contactNo";
     public const string EmailField = "clinicEmail";
+    public const string TinField = "tin";
     public const string AdminFirstField = UserFormData.FirstNameField;
     public const string AdminLastField = UserFormData.LastNameField;
     public const string AdminUsernameField = UserFormData.UsernameField;
@@ -47,6 +48,7 @@ public sealed class ClinicFormView : ContentView
         form.Children.Add(AreaField(AddressField, "Address *", "e.g. Lanang, Davao City", 255, existing?.Address));
         form.Children.Add(Field(ContactField, "Contact no. *", "09XX XXX XXXX or landline", 20, existing?.ContactNo, Keyboard.Telephone));
         form.Children.Add(Field(EmailField, "Email *", "clinic@example.com", 100, existing?.Email, Keyboard.Email));
+        form.Children.Add(Field(TinField, "Tax ID number (TIN)", "000-000-000-000", 20, existing?.Tin));   // Tax feature, optional
 
         (_duplicateBox, _duplicateText) = PharmacyKit.InfoBox("WarningSoft", "Warning");
         _duplicateBox.IsVisible = false;
@@ -87,6 +89,7 @@ public sealed class ClinicFormView : ContentView
             Address = Get(AddressField),
             ContactNo = Get(ContactField),
             Email = Get(EmailField),
+            Tin = Get(TinField),
             AdminFirstName = Get(AdminFirstField),
             AdminLastName = Get(AdminLastField),
             AdminUsername = Get(AdminUsernameField),

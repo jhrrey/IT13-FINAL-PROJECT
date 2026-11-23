@@ -111,8 +111,14 @@ public sealed class PharmacyController
 
         medicine.ClinicId = ClinicId;
         await _medicines.InsertAsync(medicine, startingStock, _session.UserId);
+        await AuditLogger.LogAsync(_session, AuditModules.Pharmacy, AuditActions.Create,
+            "Added medicine " + medicine.MedicineName + " (" + CurrencyHelper.Peso(medicine.UnitPrice) + " per " + medicine.Unit + ", starting stock " + startingStock + ").",
+            AuditSeverity.Info, "Medicine", medicine.MedicineId == 0 ? null : medicine.MedicineId, medicine.MedicineName);
         return OperationResult.Success(medicine.MedicineName + " added.");
     }
+
+    private Task LogStockAsync(Medicine m, string action, string summary, string severity, string oldValues = null, string newValues = null) =>
+        AuditLogger.LogAsync(_session, AuditModules.Pharmacy, action, summary, severity, "Medicine", m.MedicineId, m.MedicineName, oldValues, newValues);
 
     /// <summary>Rules 1, 3, 4 and 5 (the stock isn't part of an edit).</summary>
     public async Task<OperationResult> UpdateMedicineAsync(Medicine current, MedicineFormData data)
@@ -123,9 +129,25 @@ public sealed class PharmacyController
 
         medicine.MedicineId = current.MedicineId;
         medicine.ClinicId = ClinicId;
-        return await _medicines.UpdateAsync(medicine)
-            ? OperationResult.Success(medicine.MedicineName + " saved.")
-            : OperationResult.Fail("This medicine was archived or removed.");
+        if (!await _medicines.UpdateAsync(medicine)) return OperationResult.Fail("This medicine was archived or removed.");
+        var (oldJson, newJson) = AuditLogger.Changes(
+            ("Name", current.MedicineName, medicine.MedicineName),
+            ("Category", current.Category, medicine.Category),
+            ("Unit", current.Unit, medicine.Unit),
+            ("Unit price", current.UnitPrice, medicine.UnitPrice),
+            ("Reorder level", current.ReorderLevel, medicine.ReorderLevel),
+            ("Expiry date", current.ExpiryDate?.Date, medicine.ExpiryDate?.Date),
+            ("Taxable", current.IsTaxable, medicine.IsTaxable));
+        if (oldJson != null)
+        {
+            bool priceChanged = current.UnitPrice != medicine.UnitPrice;
+            await LogStockAsync(medicine, AuditActions.Update,
+                priceChanged
+                    ? "Changed the price of " + medicine.MedicineName + " from " + CurrencyHelper.Peso(current.UnitPrice) + " to " + CurrencyHelper.Peso(medicine.UnitPrice) + "."
+                    : "Edited " + medicine.MedicineName + " (" + AuditLogger.ChangedList(newJson) + ").",
+                AuditSeverity.Important, oldJson, newJson);
+        }
+        return OperationResult.Success(medicine.MedicineName + " saved.");
     }
 
     private async Task<(Dictionary<string, string> Errors, Medicine Medicine)> ValidateMedicineAsync(MedicineFormData data, int? excludeId)
@@ -162,7 +184,8 @@ public sealed class PharmacyController
             Unit = data.Unit,
             UnitPrice = Math.Round(price, 2),
             ReorderLevel = reorder,
-            ExpiryDate = data.ExpiryDate?.Date
+            ExpiryDate = data.ExpiryDate?.Date,
+            IsTaxable = data.IsTaxable
         };
         return (errors, medicine);
     }
@@ -180,6 +203,14 @@ public sealed class PharmacyController
         if (errors.Count > 0) return OperationResult.Invalid(errors);
 
         var result = await _medicines.StockInAsync(ClinicId, medicine.MedicineId, quantity.Value, data.NewExpiry?.Date, data.Remarks?.Trim(), _session.UserId);
+        if (result == StockChangeResult.Saved)
+        {
+            var (oldJson, newJson) = AuditLogger.Changes(("Stock", medicine.StockQty, medicine.StockQty + quantity.Value),
+                ("Expiry date", medicine.ExpiryDate?.Date, data.NewExpiry?.Date ?? medicine.ExpiryDate?.Date));
+            await LogStockAsync(medicine, AuditActions.Create,
+                "Stock in: +" + quantity.Value.ToString("N0") + " " + medicine.Unit + " of " + medicine.MedicineName
+                + (string.IsNullOrWhiteSpace(data.Remarks) ? "." : " (" + data.Remarks.Trim() + ")."), AuditSeverity.Info, oldJson, newJson);
+        }
         return result == StockChangeResult.Saved
             ? OperationResult.Success("Added " + quantity.Value.ToString("N0") + " " + medicine.Unit + " to " + medicine.MedicineName + ".")
             : OperationResult.Fail("This medicine was archived or removed.");
@@ -203,7 +234,12 @@ public sealed class PharmacyController
             return OperationResult.Invalid(new Dictionary<string, string> { [StockChangeData.QuantityField] = "Stock can't go below 0" });
 
         string type = data.Type == StockChangeData.CountCorrection ? "Adjustment" : data.Type;
-        var result = await _medicines.AdjustAsync(ClinicId, medicine.MedicineId, type, signed, data.Remarks.Trim(), _session.UserId);
+        var (adjOld, adjNew) = AuditLogger.Changes(("Stock", medicine.StockQty, medicine.StockQty + signed));
+        var audit = AuditLogger.Build(_session, AuditModules.Pharmacy, AuditActions.Adjust,
+            "Adjusted " + medicine.MedicineName + " stock by " + (signed > 0 ? "+" : "") + signed.ToString("N0") + " " + medicine.Unit
+            + " (" + (type == "Adjustment" ? "count correction" : type.ToLowerInvariant()) + "). Reason: " + data.Remarks.Trim(),
+            AuditSeverity.Critical, "Medicine", medicine.MedicineId, medicine.MedicineName, adjOld, adjNew);
+        var result = await _medicines.AdjustAsync(ClinicId, medicine.MedicineId, type, signed, data.Remarks.Trim(), _session.UserId, audit); // Audit rule 2
         return result switch
         {
             StockChangeResult.Saved => OperationResult.Success("Stock adjusted."),
@@ -217,7 +253,10 @@ public sealed class PharmacyController
     public async Task<OperationResult> ArchiveMedicineAsync(Medicine medicine)
     {
         if (!CanManage) return OperationResult.Fail("Only Cashier/Staff can archive medicines.");
-        return await _medicines.ArchiveAsync(ClinicId, medicine.MedicineId) switch
+        var archived = await _medicines.ArchiveAsync(ClinicId, medicine.MedicineId);
+        if (archived == StockChangeResult.Saved)
+            await LogStockAsync(medicine, AuditActions.Archive, "Archived medicine " + medicine.MedicineName + ".", AuditSeverity.Important);
+        return archived switch
         {
             StockChangeResult.Saved => OperationResult.Success(medicine.MedicineName + " archived."),
             StockChangeResult.StockNotZero => OperationResult.Fail("Only medicines with 0 stock can be archived. Remove the stock with an adjustment first."),
@@ -230,6 +269,11 @@ public sealed class PharmacyController
     {
         if (!CanManage) return (OperationResult.Fail("Only Cashier/Staff can dispense."), false);
         var result = await _prescriptions.DispenseAsync(ClinicId, p.PrescriptionId, _session.UserId);
+        if (result == DispenseResult.Saved)
+            await AuditLogger.LogAsync(_session, AuditModules.Pharmacy, AuditActions.Update,
+                "Dispensed " + p.Quantity + " " + p.Unit + " of " + p.MedicineName + " for " + p.PetName + ".", AuditSeverity.Info,
+                "Prescription", p.PrescriptionId, p.MedicineName + " · " + p.PetName,
+                newValues: AuditLogger.Changes(("Dispensed", false, true)).New);
         return result switch
         {
             DispenseResult.Saved => (OperationResult.Success(null), true),
@@ -618,6 +662,9 @@ public sealed class PharmacyController
             string path = System.IO.Path.Combine(FileSystem.CacheDirectory, "VetCare-medicine-label-" + items[0].PrescriptionId + ".html");
             await File.WriteAllTextAsync(path, html);
             await Launcher.Default.OpenAsync(new OpenFileRequest("Print", new ReadOnlyFile(path)));
+            await AuditLogger.LogAsync(_session, AuditModules.Pharmacy, AuditActions.Print,
+                "Printed " + items.Count + (items.Count == 1 ? " medicine label" : " medicine labels") + " for " + items[0].PetName + ".",
+                AuditSeverity.Info, "Prescription", items[0].PrescriptionId, items[0].MedicineName + " · " + items[0].PetName);
         }
         catch (SqlException)
         {

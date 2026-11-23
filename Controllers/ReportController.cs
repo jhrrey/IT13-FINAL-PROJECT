@@ -73,6 +73,9 @@ public sealed class ReportController
     public Task<ReportResult> GetOutstandingBalancesAsync(ReportFilters f) => _reports.OutstandingAsync(ClinicId, f, DateTime.Today);
     public Task<ReportResult> GetVoidedBillsAsync(ReportFilters f) => _reports.VoidedBillsAsync(ClinicId, f);
 
+    /// <summary>Tax feature (report #18, rule 11): this clinic's bills only; the Super Admin can't open reports.</summary>
+    public Task<ReportResult> GetSalesTaxSummaryAsync(ReportFilters f) => _reports.SalesTaxSummaryAsync(ClinicId, f);
+
     /// <summary>Rules 1 and 4, then the report's query. Returns the date problem instead when the range is invalid.</summary>
     public async Task<(ReportResult Result, string DateProblem)> GenerateAsync(ReportType type, ReportFilters f)
     {
@@ -98,6 +101,7 @@ public sealed class ReportController
             ReportType.DailyCollection => await GetDailyCollectionAsync(f),
             ReportType.IncomeSummary => await GetIncomeSummaryAsync(f),
             ReportType.OutstandingBalances => await GetOutstandingBalancesAsync(f),
+            ReportType.SalesTaxSummary => await GetSalesTaxSummaryAsync(f),
             _ => await GetVoidedBillsAsync(f)
         };
         return (new ReportResult
@@ -222,6 +226,11 @@ public sealed class ReportController
                 _toast.Show("Saved to Documents\\VetCare Reports\\" + Path.GetFileName(path));
             }
             await Launcher.Default.OpenAsync(new OpenFileRequest(kind == ExportKind.Print ? "Print" : "Open", new ReadOnlyFile(path)));
+            string period = result.Filters == null ? "" : " (" + result.Filters.From.ToString("MMM d") + "–" + result.Filters.To.ToString("MMM d, yyyy") + ")";
+            await AuditLogger.LogAsync(_session, AuditModules.Reports, kind == ExportKind.Print ? AuditActions.Print : AuditActions.Export,
+                (kind == ExportKind.Print ? "Printed the " : "Exported the ") + result.Definition?.Name + " report" + period
+                + (kind == ExportKind.Pdf ? " as PDF." : kind == ExportKind.Excel ? " as Excel." : "."),
+                AuditSeverity.Info, "Report", label: result.Definition?.Name);
         }
         catch (SqlException)
         {

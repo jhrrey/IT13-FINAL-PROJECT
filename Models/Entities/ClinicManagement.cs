@@ -108,6 +108,10 @@ public sealed class ClinicFormData
     public string Address { get; set; }
     public string ContactNo { get; set; }
     public string Email { get; set; }
+
+    /// <summary>Tax feature: optional tax ID number.</summary>
+    public string Tin { get; set; }
+
     public string AdminFirstName { get; set; }
     public string AdminLastName { get; set; }
     public string AdminUsername { get; set; }

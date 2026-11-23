@@ -16,8 +16,23 @@ public sealed class Bill
     /// <summary>"VC-2026-0001".</summary>
     public string BillNo { get; set; }
 
-    /// <summary>Sum of the item subtotals (rule 4).</summary>
+    /// <summary>What the owner pays: the item subtotals, plus the tax when tax is added on top (rule 4, Tax feature).</summary>
     public decimal TotalAmount { get; set; }
+
+    /// <summary>Tax feature: the total before tax (with tax included in prices, the total minus the tax).</summary>
+    public decimal SubtotalAmount { get; set; }
+
+    /// <summary>Tax feature: the tax on this bill (0 when tax is off).</summary>
+    public decimal TaxAmount { get; set; }
+
+    /// <summary>Tax feature: one of <see cref="TaxModes"/>, copied when the bill was created (old bills never change).</summary>
+    public string TaxMode { get; set; } = TaxModes.None;
+
+    /// <summary>Tax feature: the rate (%) copied when the bill was created.</summary>
+    public decimal TaxRate { get; set; }
+
+    /// <summary>The bill shows tax lines.</summary>
+    public bool HasTax => TaxMode is TaxModes.Added or TaxModes.Included;
 
     /// <summary>One of <see cref="BillStatuses"/>.</summary>
     public string Status { get; set; }
@@ -81,6 +96,9 @@ public sealed class BillItem
 
     /// <summary>Quantity × unit price (rule 4).</summary>
     public decimal Subtotal => Quantity * UnitPrice;
+
+    /// <summary>Tax feature: tax applies to this item (from the medicine, or chosen for a consultation / service).</summary>
+    public bool IsTaxable { get; set; } = true;
 
     /// <summary>Rule 6: Medicine and Vaccine items come from Pharmacy and Vaccination and can't be changed here.</summary>
     public bool IsEditable => ItemType is BillItemTypes.Consultation or BillItemTypes.Service;
