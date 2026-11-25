@@ -47,6 +47,11 @@
 		<!-- The logo is also built into the app so printed records (HTML/PDF) can include it. -->
 		<EmbeddedResource Include="Resources\Images\logo.png" LogicalName="VetCare.logo.png" />
 
+		<!-- Settings (the database connection). Copied next to VetCare.exe so it can be edited without rebuilding,
+		     and built into the app as the fallback when that file is missing. -->
+		<Content Include="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+		<EmbeddedResource Include="appsettings.json" LogicalName="VetCare.appsettings.json" />
+
 	</ItemGroup>
 
 	<ItemGroup>
