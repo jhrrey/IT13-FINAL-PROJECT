@@ -6,8 +6,8 @@ using VetCare.Views.Controls;
 namespace VetCare.Views.Shared;
 
 /// <summary>
-/// Same-day correction of a vaccination by the vet who gave it (rule 10): vaccine, dose no. and
-/// next due date. Shown in the side panel; the controller validates and saves.
+/// Same-day correction of a vaccination by the vet who gave it (rule 10): dose no. and next due
+/// date (the vaccine is shown but locked, because its stock was taken at completion). Shown in the side panel; the controller validates and saves.
 /// </summary>
 public sealed class VaccinationEditView : ContentView
 {
@@ -17,8 +17,6 @@ public sealed class VaccinationEditView : ContentView
     public const double PanelWidth = 440;
 
     private readonly RecordVaccination _vaccination;
-    private readonly IReadOnlyList<Medicine> _vaccines;
-    private readonly PickerField _vaccine;
     private readonly Entry _dose;
     private readonly Border _doseBox;
     private readonly DateBox _nextDue;
@@ -28,7 +26,6 @@ public sealed class VaccinationEditView : ContentView
     public VaccinationEditView(RecordVaccination vaccination, IReadOnlyList<Medicine> vaccines)
     {
         _vaccination = vaccination;
-        _vaccines = vaccines;
 
         var title = new Label { Text = "Edit vaccination", FontFamily = "NunitoExtraBold", FontSize = 24, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center };
         var close = PageKit.IconButton("x", "Close", () => CancelRequested?.Invoke(this, EventArgs.Empty));
@@ -36,8 +33,13 @@ public sealed class VaccinationEditView : ContentView
         header.Add(title, 0, 0);
         header.Add(close, 1, 0);
 
-        _vaccine = new PickerField(VaccineField, "Vaccine *");
-        _vaccine.SetItems(vaccines.Select(m => (m.MedicineName + " · " + (m.MedicineId == vaccination.MedicineId ? "given" : m.StockText), (object)m.MedicineId)), vaccination.MedicineId);
+        // The vaccine is locked: its stock was taken when the visit was completed.
+        var vaccineBox = new Border
+        {
+            Style = ThemeResources.Get<Style>("InputBox"),
+            BackgroundColor = ThemeResources.Color("InputBackground"),
+            Content = new Label { Text = vaccination.VaccineName, FontSize = 15, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }
+        };
 
         _dose = new Entry { Style = ThemeResources.Get<Style>("InputEntry"), Keyboard = Keyboard.Numeric, MaxLength = 2, Text = vaccination.DoseNo.ToString() };
         _doseBox = new Border { Style = ThemeResources.Get<Style>("InputBox"), Content = _dose };
@@ -56,7 +58,7 @@ public sealed class VaccinationEditView : ContentView
             Children =
             {
                 new Label { Text = vaccination.PetName + " · given " + vaccination.DateGiven.ToString("MMM d, yyyy"), FontSize = 14, TextColor = ThemeResources.Color("BodyText") },
-                _vaccine,
+                new VerticalStackLayout { Children = { FieldLabel("Vaccine"), vaccineBox, Hint("The vaccine can’t be changed once the visit is completed. To fix a mistake, add a note to the record and ask the staff to adjust the stock.") } },
                 new VerticalStackLayout { Children = { FieldLabel("Dose no. *"), _doseBox, _doseError } },
                 new VerticalStackLayout { Children = { FieldLabel("Next due date"), _nextDue, Hint("Must be after the date given."), _nextError } },
                 _message
@@ -83,13 +85,12 @@ public sealed class VaccinationEditView : ContentView
 
     /// <summary>The edited values (raw dose text is returned separately for validation).</summary>
     public (int MedicineId, string Dose, DateTime? NextDue) Read() =>
-        (_vaccine.SelectedValue is int id ? id : 0, _dose.Text, _nextDue.Date);
+        (_vaccination.MedicineId, _dose.Text, _nextDue.Date);
 
     public void ShowResult(OperationResult result)
     {
         var errors = result.FieldErrors ?? new Dictionary<string, string>();
         string Get(string key) => errors.TryGetValue(key, out var m) ? m : null;
-        _vaccine.SetError(Get(VaccineField));
         SetError(_doseError, Get(DoseField), _doseBox);
         SetError(_nextError, Get(NextDueField), _nextDue.Box);
         _message.Text = result.Message ?? string.Empty;

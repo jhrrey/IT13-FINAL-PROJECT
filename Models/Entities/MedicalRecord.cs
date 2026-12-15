@@ -81,10 +81,37 @@ public sealed class RecordPrescription
     public int Quantity { get; set; }
     public string Dosage { get; set; }
     public string Instructions { get; set; }
-    public bool IsDispensed { get; set; }
+    /// <summary>Pending, Dispensed or NotDispensed (<see cref="DispenseStatuses"/>).</summary>
+    public string DispenseStatus { get; set; } = DispenseStatuses.Pending;
+    public string NotDispensedReason { get; set; }
+
+    public bool IsDispensed => DispenseStatus == DispenseStatuses.Dispensed;
+    public bool IsNotDispensed => DispenseStatus == DispenseStatuses.NotDispensed;
+
+    /// <summary>Dispensed or marked not dispensed: kept as it is when the record is edited.</summary>
+    public bool IsSettled => DispenseStatus != DispenseStatuses.Pending;
 
     /// <summary>Rule 8: saved, but can't be dispensed until stock is added.</summary>
-    public bool ExceedsStock => !IsDispensed && Quantity > StockQty;
+    public bool ExceedsStock => !IsSettled && Quantity > StockQty;
+}
+
+/// <summary>The three states of Prescription.DispenseStatus, and the quick reasons for "Not dispensed".</summary>
+public static class DispenseStatuses
+{
+    public const string Pending = "Pending";
+    public const string Dispensed = "Dispensed";
+    public const string NotDispensed = "NotDispensed";
+
+    public const string Other = "Other";
+
+    public static readonly string[] Reasons = { "Owner declined", "Bought elsewhere", "Out of stock", "Vet cancelled", Other };
+
+    /// <summary>The stored reason: the picked one, or "Other: short note" (max 100).</summary>
+    public static string ReasonText(string reason, string note)
+    {
+        string text = reason == Other && !string.IsNullOrWhiteSpace(note) ? Other + ": " + note.Trim() : reason;
+        return text.Length > 100 ? text.Substring(0, 100) : text;
+    }
 }
 
 /// <summary>A vaccine given (a row of <c>Vaccination</c>).</summary>

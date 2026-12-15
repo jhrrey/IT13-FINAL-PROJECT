@@ -107,11 +107,10 @@ public sealed class CreateBillPage : ContentView
         };
 
         var body = new VerticalStackLayout { Spacing = 16, Children = { VisitCard(draft), itemsCard } };
-        if (draft.NotDispensed > 0)
+        if (draft.NotDispensedItems.Count > 0)
         {
             var (box, text) = PharmacyKit.InfoBox("WarningBox", "ConsultText");
-            text.Text = draft.NotDispensed + (draft.NotDispensed == 1 ? " prescription isn't" : " prescriptions aren't") +
-                        " dispensed yet. They'll be added to this bill when dispensed.";
+            text.Text = NotDispensedNote(draft.NotDispensedItems);
             body.Children.Add(box);
         }
 
@@ -271,6 +270,18 @@ public sealed class CreateBillPage : ContentView
     }
 
     // Building blocks ----------------------------------------------------------------------------------------------
+
+    /// <summary>"1 prescription was not dispensed (Owner declined): Otomax Ear Drops. It isn't on this bill."</summary>
+    internal static string NotDispensedNote(IReadOnlyList<(string MedicineName, string Reason)> items)
+    {
+        int n = items.Count;
+        string head = n + (n == 1 ? " prescription was" : " prescriptions were") + " not dispensed";
+        var reasons = items.Select(i => i.Reason).Distinct().ToList();
+        string list = reasons.Count == 1
+            ? " (" + reasons[0] + "): " + string.Join(", ", items.Select(i => i.MedicineName))
+            : ": " + string.Join(", ", items.Select(i => i.MedicineName + " (" + i.Reason + ")"));
+        return head + list + (n == 1 ? ". It isn't on this bill." : ". They aren't on this bill.");
+    }
 
     private static View VisitCard(BillDraft d)
     {

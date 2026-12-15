@@ -15,7 +15,7 @@ public sealed record PetVaccination(string Vaccine, int DoseNo, DateTime DateGiv
 public sealed record PetAppointment(DateTime When, string VetName, string Reason, string Status);
 
 /// <summary>A medicine prescribed to the pet (filled once Prescriptions exists).</summary>
-public sealed record PetPrescription(DateTime Date, string Medicine, string Dosage, int Quantity, bool Dispensed);
+public sealed record PetPrescription(DateTime Date, string Medicine, string Dosage, int Quantity, string DispenseStatus, string NotDispensedReason);
 
 /// <summary>One point of the weight trend: a visit date and the weight recorded then.</summary>
 public sealed record PetWeight(DateTime Date, decimal Weight);
@@ -177,7 +177,7 @@ ORDER BY a.AppointmentDate DESC, a.AppointmentTime DESC;";
     public async Task<IReadOnlyList<PetPrescription>> GetPrescriptionsAsync(int clinicId, int petId)
     {
         const string sql = @"
-SELECT r.RecordDate, m.MedicineName, x.Dosage, x.Quantity, x.IsDispensed
+SELECT r.RecordDate, m.MedicineName, x.Dosage, x.Quantity, x.DispenseStatus, x.NotDispensedReason
 FROM Prescription x
 JOIN MedicalRecord r ON r.RecordID = x.RecordID
 JOIN Appointment a ON a.AppointmentID = r.AppointmentID AND a.ClinicID = @ClinicID
@@ -194,7 +194,7 @@ ORDER BY r.RecordDate DESC, x.PrescriptionID;";
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
             list.Add(new PetPrescription(reader.GetDateTime(0), reader.GetString(1),
-                reader.IsDBNull(2) ? "—" : reader.GetString(2), reader.GetInt32(3), reader.GetBoolean(4)));
+                reader.IsDBNull(2) ? "—" : reader.GetString(2), reader.GetInt32(3), reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5)));
         return list;
     }
 

@@ -37,7 +37,10 @@ public enum RecordSaveResult
     NotAllowed,
 
     /// <summary>Vaccination rule 4: a vaccine has no stock left (Detail = its name).</summary>
-    OutOfStock
+    OutOfStock,
+
+    /// <summary>A vaccine is past its expiry date (Detail = its name); the visit isn't completed.</summary>
+    VaccineExpired
 }
 
 /// <summary>
@@ -159,7 +162,7 @@ SELECT
    WHERE a.ClinicID = @ClinicID AND a.IsDeleted = 0 AND a.Status = 'In Consultation'),
   (SELECT COUNT(*) FROM Prescription x JOIN MedicalRecord r ON r.RecordID = x.RecordID
    JOIN Appointment a ON a.AppointmentID = r.AppointmentID
-   WHERE a.ClinicID = @ClinicID AND x.IsDeleted = 0 AND x.IsDispensed = 0);";
+   WHERE a.ClinicID = @ClinicID AND x.IsDeleted = 0 AND x.DispenseStatus = 'Pending');";
 
         var weekStart = today.Date.AddDays(-(((int)today.DayOfWeek + 6) % 7));
         await using var connection = await Database.OpenAsync();
@@ -183,7 +186,7 @@ SELECT
     public async Task<IReadOnlyList<RecordPrescription>> GetPrescriptionsAsync(int recordId)
     {
         const string sql = @"
-SELECT x.PrescriptionID, x.RecordID, x.MedicineID, m.MedicineName, m.Unit, m.StockQty, x.Quantity, x.Dosage, x.Instructions, x.IsDispensed
+SELECT x.PrescriptionID, x.RecordID, x.MedicineID, m.MedicineName, m.Unit, m.StockQty, x.Quantity, x.Dosage, x.Instructions, x.DispenseStatus, x.NotDispensedReason
 FROM Prescription x JOIN Medicine m ON m.MedicineID = x.MedicineID
 WHERE x.RecordID = @RecordID AND x.IsDeleted = 0
 ORDER BY x.PrescriptionID;";
@@ -206,7 +209,31 @@ ORDER BY x.PrescriptionID;";
                 Quantity = reader.GetInt32(6),
                 Dosage = reader.IsDBNull(7) ? null : reader.GetString(7),
                 Instructions = reader.IsDBNull(8) ? null : reader.GetString(8),
-                IsDispensed = reader.GetBoolean(9)
+                DispenseStatus = reader.GetString(9),
+                NotDispensedReason = reader.IsDBNull(10) ? null : reader.GetString(10)
+            });
+        return list;
+    }
+
+    /// <summary>The vaccine rows saved with a consultation draft (not given yet: no stock change until the visit is completed).</summary>
+    public async Task<IReadOnlyList<RecordVaccination>> GetDraftVaccinesAsync(int recordId)
+    {
+        await using var connection = await Database.OpenAsync();
+        await using var command = new SqlCommand(@"
+SELECT d.MedicineID, m.MedicineName, d.DoseNo, d.NextDueDate
+FROM VaccinationDraft d JOIN Medicine m ON m.MedicineID = d.MedicineID
+WHERE d.RecordID = @R ORDER BY d.DraftID;", connection);
+        command.Parameters.AddWithValue("@R", recordId);
+        var list = new List<RecordVaccination>();
+        await using var r = await command.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new RecordVaccination
+            {
+                RecordId = recordId,
+                MedicineId = r.GetInt32(0),
+                VaccineName = r.GetString(1),
+                DoseNo = r.GetInt32(2),
+                NextDueDate = r.IsDBNull(3) ? null : r.GetDateTime(3)
             });
         return list;
     }
@@ -316,13 +343,13 @@ WHERE RecordID = @R;");
                 await c.ExecuteNonQueryAsync();
             }
 
-            // Prescriptions: dispensed ones stay; the rest are replaced by what the form holds.
-            await using (var c = Command("DELETE FROM Prescription WHERE RecordID = @R AND IsDispensed = 0;"))
+            // Prescriptions: dispensed / not-dispensed ones stay; the pending ones are replaced by what the form holds.
+            await using (var c = Command("DELETE FROM Prescription WHERE RecordID = @R AND DispenseStatus = 'Pending';"))
             {
                 c.Parameters.AddWithValue("@R", recordId);
                 await c.ExecuteNonQueryAsync();
             }
-            foreach (var p in prescriptions.Where(p => !p.IsDispensed))
+            foreach (var p in prescriptions.Where(p => !p.IsSettled))
             {
                 await using var c = Command(@"
 INSERT INTO Prescription (RecordID, MedicineID, Quantity, Dosage, Instructions, SyncStatus)
@@ -335,59 +362,74 @@ VALUES (@R, @M, @Q, @Dosage, @Instructions, 'Synced');");
                 await c.ExecuteNonQueryAsync();
             }
 
-            // Vaccinations given during this visit. Remember what was saved before: on a completed visit
-            // those doses were already taken from stock and billed.
-            var previousVaccines = new List<int>();
-            await using (var c = Command("SELECT MedicineID FROM Vaccination WHERE RecordID = @R AND IsDeleted = 0;"))
+            // Vaccines. While the visit is In Consultation they are only draft rows: no stock change, no stock log,
+            // no bill item, not in the pet's history or the due lists. Completing the visit turns them into Vaccination
+            // rows and takes the stock, in this same transaction. Once the visit is Completed the vaccines are locked
+            // (edit mode passes none): corrections go through a record note and "Adjust stock".
+            if (status == AppointmentStatuses.InConsultation)
             {
-                c.Parameters.AddWithValue("@R", recordId);
-                await using var r = await c.ExecuteReaderAsync();
-                while (await r.ReadAsync()) previousVaccines.Add(r.GetInt32(0));
-            }
-            await using (var c = Command("DELETE FROM Vaccination WHERE RecordID = @R;"))
-            {
-                c.Parameters.AddWithValue("@R", recordId);
-                await c.ExecuteNonQueryAsync();
-            }
-            foreach (var v in vaccinations)
-            {
-                await using var c = Command(@"
-INSERT INTO Vaccination (PetID, RecordID, MedicineID, DoseNo, DateGiven, NextDueDate, GivenBy, SyncStatus)
-SELECT @Pet, @R, @M, @Dose, CAST(RecordDate AS date), @Next, @Vet, 'Synced' FROM MedicalRecord WHERE RecordID = @R;");
-                c.Parameters.AddWithValue("@Pet", apptPet);
-                c.Parameters.AddWithValue("@R", recordId);
-                c.Parameters.AddWithValue("@M", v.MedicineId);
-                c.Parameters.AddWithValue("@Dose", v.DoseNo);
-                c.Parameters.Add(new SqlParameter("@Next", SqlDbType.Date) { Value = (object)v.NextDueDate?.Date ?? DBNull.Value });
-                c.Parameters.AddWithValue("@Vet", record.VetId);
-                await c.ExecuteNonQueryAsync();
-            }
-
-            // Vaccination rules 4–6: stock out and bill item. Only once the visit is completed (a draft
-            // re-save never deducts twice). Editing a completed record (same day) only charges the difference.
-            bool charged = status == AppointmentStatuses.Completed;
-            if (complete || charged)
-            {
-                var toGive = vaccinations.ToList();
-                var toReturn = new List<int>();
-                if (charged)
+                await using (var c = Command("DELETE FROM VaccinationDraft WHERE RecordID = @R;"))
                 {
-                    foreach (int medicineId in previousVaccines)
-                    {
-                        int match = toGive.FindIndex(v => v.MedicineId == medicineId);
-                        if (match >= 0) toGive.RemoveAt(match);          // unchanged dose
-                        else toReturn.Add(medicineId);                     // removed or swapped
-                    }
+                    c.Parameters.AddWithValue("@R", recordId);
+                    await c.ExecuteNonQueryAsync();
                 }
 
-                foreach (int medicineId in toReturn)
-                    await VisitCharges.ReturnVaccineAsync(connection, tx, clinicId, record.AppointmentId, recordId, medicineId, record.VetId);
-                foreach (var v in toGive)
+                if (!complete)
                 {
-                    if (!await VisitCharges.GiveVaccineAsync(connection, tx, clinicId, record.AppointmentId, recordId, v.MedicineId, v.DoseNo, record.VetId))
+                    foreach (var v in vaccinations)
                     {
-                        await tx.RollbackAsync();
-                        return (RecordSaveResult.OutOfStock, recordId, v.VaccineName);
+                        await using var c = Command("INSERT INTO VaccinationDraft (RecordID, MedicineID, DoseNo, NextDueDate) VALUES (@R, @M, @Dose, @Next);");
+                        c.Parameters.AddWithValue("@R", recordId);
+                        c.Parameters.AddWithValue("@M", v.MedicineId);
+                        c.Parameters.AddWithValue("@Dose", v.DoseNo);
+                        c.Parameters.Add(new SqlParameter("@Next", SqlDbType.Date) { Value = (object)v.NextDueDate?.Date ?? DBNull.Value });
+                        await c.ExecuteNonQueryAsync();
+                    }
+                }
+                else
+                {
+                    int existingRows;
+                    await using (var c = Command("SELECT COUNT(*) FROM Vaccination WHERE RecordID = @R AND IsDeleted = 0;"))
+                    {
+                        c.Parameters.AddWithValue("@R", recordId);
+                        existingRows = (int)await c.ExecuteScalarAsync();
+                    }
+                    if (existingRows == 0)
+                    {
+                        foreach (var v in vaccinations)
+                        {
+                            await using var c = Command(@"
+INSERT INTO Vaccination (PetID, RecordID, MedicineID, DoseNo, DateGiven, NextDueDate, GivenBy, SyncStatus)
+SELECT @Pet, @R, @M, @Dose, CAST(RecordDate AS date), @Next, @Vet, 'Synced' FROM MedicalRecord WHERE RecordID = @R;");
+                            c.Parameters.AddWithValue("@Pet", apptPet);
+                            c.Parameters.AddWithValue("@R", recordId);
+                            c.Parameters.AddWithValue("@M", v.MedicineId);
+                            c.Parameters.AddWithValue("@Dose", v.DoseNo);
+                            c.Parameters.Add(new SqlParameter("@Next", SqlDbType.Date) { Value = (object)v.NextDueDate?.Date ?? DBNull.Value });
+                            c.Parameters.AddWithValue("@Vet", record.VetId);
+                            await c.ExecuteNonQueryAsync();
+                        }
+                    }
+
+                    // Vaccination rules 4–6: the stock is checked again now (it may have changed since the draft was
+                    // saved) and lowered once per vaccination; any failure undoes the whole completion.
+                    var given = new List<(int VaccinationId, int MedicineId, string Name)>();
+                    await using (var c = Command(@"
+SELECT v.VaccinationID, v.MedicineID, m.MedicineName FROM Vaccination v JOIN Medicine m ON m.MedicineID = v.MedicineID
+WHERE v.RecordID = @R AND v.IsDeleted = 0 ORDER BY v.VaccinationID;"))
+                    {
+                        c.Parameters.AddWithValue("@R", recordId);
+                        await using var r = await c.ExecuteReaderAsync();
+                        while (await r.ReadAsync()) given.Add((r.GetInt32(0), r.GetInt32(1), r.GetString(2)));
+                    }
+                    foreach (var (vaccinationId, medicineId, name) in given)
+                    {
+                        var used = await VisitCharges.GiveVaccineAsync(connection, tx, clinicId, recordId, medicineId, vaccinationId, record.VetId);
+                        if (used != VaccineUseResult.Ok)
+                        {
+                            await tx.RollbackAsync();
+                            return (used == VaccineUseResult.Expired ? RecordSaveResult.VaccineExpired : RecordSaveResult.OutOfStock, recordId, name);
+                        }
                     }
                 }
             }

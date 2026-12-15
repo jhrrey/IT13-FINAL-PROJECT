@@ -80,7 +80,7 @@ hr { border: 0; border-top: 1px dashed #000; margin: 8px 0; }
             Line(html, label, CurrencyHelper.Peso(p.AmountPaid));
         }
         if (lastCashChange is decimal change && change > 0) Line(html, "Change", CurrencyHelper.Peso(change));
-        html.Append(@"<div class=""row total""><span>BALANCE</span><span>").Append(E(CurrencyHelper.Peso(bill.Balance))).Append("</span></div>");
+        html.Append(@"<div class=""row total""><span>PAYABLE</span><span>").Append(E(CurrencyHelper.Peso(bill.Balance))).Append("</span></div>");
 
         html.Append("<hr>");
         html.Append(@"<div class=""small"">Cashier: ").Append(E(bill.CashierName)).Append("</div>");

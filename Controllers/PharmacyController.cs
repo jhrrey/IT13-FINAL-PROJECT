@@ -53,6 +53,10 @@ public sealed class PharmacyController
     private int _refreshNumber;
     private Func<Task> _pendingConfirm;
     private IReadOnlyList<PharmacyPrescription> _dispensing;
+    private IReadOnlyList<PharmacyPrescription> _marking;
+    private MarkNotDispensedDialog _notDispensedDialog;
+    /// <summary>"Dispense first" / "Go to Prescriptions": To dispense shows only this visit until cleared.</summary>
+    private int? _visitFilter;
 
     public PharmacyController(UserSession session, MedicineRepository medicines, InventoryRepository inventory,
         PrescriptionRepository prescriptions, UserRepository users, ClinicRepository clinics)
@@ -90,11 +94,12 @@ public sealed class PharmacyController
     public Task<PagedResult<StockLogEntry>> GetStockHistoryAsync(int? medicineId, string type, DateTime? from, DateTime? to, int page, int pageSize = 10) =>
         _inventory.GetHistoryAsync(new StockLogQuery { ClinicId = ClinicId, MedicineId = medicineId, Type = type, From = from, To = to, Page = page, PageSize = pageSize });
 
-    public Task<IReadOnlyList<PharmacyPrescription>> GetPrescriptionsToDispenseAsync(string search, int? vetId, DateTime? from, DateTime? to) =>
-        _prescriptions.GetToDispenseAsync(ClinicId, search, vetId, from, to);
+    public Task<IReadOnlyList<PharmacyPrescription>> GetPrescriptionsToDispenseAsync(string search, int? vetId, DateTime? from, DateTime? to, int? appointmentId = null) =>
+        _prescriptions.GetToDispenseAsync(ClinicId, search, vetId, from, to, appointmentId);
 
-    public Task<PagedResult<PharmacyPrescription>> GetDispensedPrescriptionsAsync(string search, int? vetId, DateTime? from, DateTime? to, int page) =>
-        _prescriptions.GetDispensedAsync(ClinicId, search, vetId, from, to, page);
+    /// <summary>The History tab: Dispensed and Not dispensed (<paramref name="status"/> null = both).</summary>
+    public Task<PagedResult<PharmacyPrescription>> GetPrescriptionHistoryAsync(string search, int? vetId, DateTime? from, DateTime? to, string status, int page) =>
+        _prescriptions.GetHistoryAsync(ClinicId, search, vetId, from, to, status, page);
 
     /// <summary>Rules 1, 3 and 4. A starting stock is saved as the first "Stock In".</summary>
     public async Task<OperationResult> AddMedicineAsync(MedicineFormData data)
@@ -270,19 +275,85 @@ public sealed class PharmacyController
         if (!CanManage) return (OperationResult.Fail("Only Cashier/Staff can dispense."), false);
         var result = await _prescriptions.DispenseAsync(ClinicId, p.PrescriptionId, _session.UserId);
         if (result == DispenseResult.Saved)
-            await AuditLogger.LogAsync(_session, AuditModules.Pharmacy, AuditActions.Update,
+        {
+            await AuditLogger.LogAsync(_session, AuditModules.Pharmacy, AuditActions.Dispense,
                 "Dispensed " + p.Quantity + " " + p.Unit + " of " + p.MedicineName + " for " + p.PetName + ".", AuditSeverity.Info,
                 "Prescription", p.PrescriptionId, p.MedicineName + " · " + p.PetName,
-                newValues: AuditLogger.Changes(("Dispensed", false, true)).New);
+                AuditLogger.Changes(("Status", DispenseStatuses.Pending, DispenseStatuses.Dispensed)).Old,
+                AuditLogger.Changes(("Status", DispenseStatuses.Pending, DispenseStatuses.Dispensed)).New);
+            PendingChanged?.Invoke();
+        }
         return result switch
         {
             DispenseResult.Saved => (OperationResult.Success(null), true),
-            DispenseResult.AlreadyDispensed => (OperationResult.Fail(p.MedicineName + " was already dispensed."), false),
+            DispenseResult.AlreadyDispensed => (OperationResult.Fail(p.MedicineName + " was already dispensed or marked as not dispensed."), false),
             DispenseResult.NotEnoughStock => (OperationResult.Fail("Not enough stock of " + p.MedicineName + "."), false),
             DispenseResult.Expired => (OperationResult.Fail(p.MedicineName + " is expired and can't be dispensed."), false),
+            DispenseResult.BillClosed => (OperationResult.Fail(p.PetName + "'s bill is already paid or void, so " + p.MedicineName + " can't be dispensed."), false),
             _ => (OperationResult.Fail("This prescription can no longer be dispensed."), false)
         };
     }
+
+    /// <summary>
+    /// Dispensing alerts rules 2–4, 8–10: Cashier/Staff only; a reason is required ("Other" needs a short note,
+    /// 100 characters); no stock or bill change. Each prescription is audited as Important.
+    /// </summary>
+    public async Task<OperationResult> MarkNotDispensedAsync(IReadOnlyList<PharmacyPrescription> items, string reason, string note)
+    {
+        if (!CanManage) return OperationResult.Fail("Only Cashier/Staff can mark prescriptions as not dispensed.");
+        if (items.Count == 0) return OperationResult.Fail("Nothing to mark.");
+        var errors = new Dictionary<string, string>();
+        if (string.IsNullOrEmpty(reason) || !DispenseStatuses.Reasons.Contains(reason)) errors[MarkNotDispensedDialog.ReasonField] = "Choose a reason";
+        else if (reason == DispenseStatuses.Other && string.IsNullOrWhiteSpace(note)) errors[MarkNotDispensedDialog.NoteField] = "Add a short note";
+        else if (note?.Trim().Length > 100) errors[MarkNotDispensedDialog.NoteField] = "Use 100 characters or fewer";
+        if (errors.Count > 0) return OperationResult.Invalid(errors);
+
+        string text = DispenseStatuses.ReasonText(reason, reason == DispenseStatuses.Other ? note : null);
+        var changed = await _prescriptions.MarkNotDispensedAsync(ClinicId, items.Select(p => p.PrescriptionId).ToList(), text, _session.UserId);
+        foreach (var p in items.Where(p => changed.Contains(p.PrescriptionId)))
+            await AuditLogger.LogAsync(_session, AuditModules.Pharmacy, AuditActions.NotDispensed,
+                "Marked " + p.MedicineName + " × " + p.QuantityText + " for " + p.PetName + " as not dispensed (" + text + ").", AuditSeverity.Important,
+                "Prescription", p.PrescriptionId, p.MedicineName + " · " + p.PetName,
+                AuditLogger.Changes(("Status", DispenseStatuses.Pending, DispenseStatuses.NotDispensed)).Old,
+                AuditLogger.Changes(("Status", DispenseStatuses.Pending, DispenseStatuses.NotDispensed), ("Reason", null, text)).New);
+        if (changed.Count > 0) PendingChanged?.Invoke();
+        if (changed.Count == 0) return OperationResult.Fail("These prescriptions were already dispensed or marked. The list was refreshed.");
+        return OperationResult.Success(changed.Count == 1
+            ? items.First(p => changed.Contains(p.PrescriptionId)).MedicineName + " marked as not dispensed. It won't be billed."
+            : changed.Count + " prescriptions marked as not dispensed. They won't be billed.");
+    }
+
+    /// <summary>Rule 6: Not dispensed → Pending, only while the visit has no bill.</summary>
+    public async Task<OperationResult> UndoNotDispensedAsync(PharmacyPrescription p)
+    {
+        if (!CanManage) return OperationResult.Fail("Only Cashier/Staff can undo this.");
+        var result = await _prescriptions.UndoNotDispensedAsync(ClinicId, p.PrescriptionId);
+        if (result == UndoResult.Saved)
+        {
+            await AuditLogger.LogAsync(_session, AuditModules.Pharmacy, AuditActions.Undo,
+                "Moved " + p.MedicineName + " for " + p.PetName + " back to To dispense (was not dispensed: " + p.NotDispensedReason + ").", AuditSeverity.Important,
+                "Prescription", p.PrescriptionId, p.MedicineName + " · " + p.PetName,
+                AuditLogger.Changes(("Status", DispenseStatuses.NotDispensed, DispenseStatuses.Pending)).Old,
+                AuditLogger.Changes(("Status", DispenseStatuses.NotDispensed, DispenseStatuses.Pending)).New);
+            PendingChanged?.Invoke();
+        }
+        return result switch
+        {
+            UndoResult.Saved => OperationResult.Success(p.MedicineName + " is back in To dispense."),
+            UndoResult.BillCreated => OperationResult.Fail(p.PetName + "'s bill was already created, so this can't be undone."),
+            _ => OperationResult.Fail("This prescription can no longer be changed.")
+        };
+    }
+
+    /// <summary>The sidebar badge count.</summary>
+    public Task<int> GetPendingCountAsync() => _prescriptions.GetPendingCountAsync(ClinicId);
+
+    /// <summary>The bell list and the popup.</summary>
+    public Task<IReadOnlyList<PendingVisit>> GetPendingByVisitAsync(DateTime? completedAfter = null) =>
+        _prescriptions.GetPendingByVisitAsync(ClinicId, completedAfter);
+
+    /// <summary>Raised after a dispense, a "not dispensed" or an undo (the workspace refreshes the badge and the bell).</summary>
+    public event Action PendingChanged;
 
     // View ---------------------------------------------------------------------------------------------------
 
@@ -326,8 +397,16 @@ public sealed class PharmacyController
             _prescriptionsPage.PageRequested += async (s, p) => { _dispensedPage = p; await RefreshAsync(); };
             _prescriptionsPage.TabChanged += async (s, tab) => await RefreshAsync();
             _prescriptionsPage.DispenseRequested += async (s, items) => await OpenDispenseAsync(items);
+            _prescriptionsPage.NotDispensedRequested += async (s, items) => await OpenNotDispensedAsync(items);
+            _prescriptionsPage.RowMenuRequested += (s, e) => _host.Menu.Show(e.Anchor, new[]
+            {
+                new MenuEntry("Mark as not dispensed", "circle-minus", () => _ = OpenNotDispensedAsync(new[] { e.Prescription }))
+            });
+            _prescriptionsPage.UndoRequested += async (s, p) => await UndoAsync(p);
+            _prescriptionsPage.VisitFilterCleared += async (s, e) => { _visitFilter = null; await RefreshAsync(); };
             _prescriptionsPage.ReprintRequested += async (s, p) => await PrintLabelsAsync(new[] { p });
             _prescriptionsPage.RecordRequested += (s, id) => OpenRecord?.Invoke(id);
+            _prescriptionsPage.WarnMinutes = SettingsCache.GetInt(SettingKeys.DispenseWarnMinutes);
             _host.ShowPage(_prescriptionsPage);
             _prescriptionsPage.ShowLoading();
         }
@@ -336,10 +415,14 @@ public sealed class PharmacyController
         _dispenseDialog.CancelRequested += async (s, e) => await _dispenseDialog.HideAsync();
         _dispenseDialog.Confirmed += async (s, e) => await ConfirmDispenseAsync();
 
+        _notDispensedDialog = new MarkNotDispensedDialog();
+        _notDispensedDialog.CancelRequested += async (s, e) => { _marking = null; await _notDispensedDialog.HideAsync(); };
+        _notDispensedDialog.Confirmed += async (s, e) => await ConfirmNotDispensedAsync();
+
         _toast = new Toast();
 
         _ = LoadAsync();
-        return new Grid { Children = { _host, _dispenseDialog, _toast } };
+        return new Grid { Children = { _host, _dispenseDialog, _notDispensedDialog, _toast } };
     }
 
     private async Task LoadAsync()
@@ -359,6 +442,9 @@ public sealed class PharmacyController
             _inventoryPage.ApplyStatus(status);   // refreshes
             return;
         }
+        // "visit:{AppointmentID}" (Billing's "Dispense first", the bell, the popup): To dispense for that visit only.
+        if (_prescriptionsPage != null && intent.StartsWith("visit:", StringComparison.Ordinal) && int.TryParse(intent.Substring(6), out int visitId))
+            _visitFilter = visitId;
         await RefreshAsync();
         if (_prescriptionsPage != null && intent.StartsWith("dispense:", StringComparison.Ordinal) && int.TryParse(intent.Substring(9), out int id) && CanManage)
         {
@@ -371,8 +457,17 @@ public sealed class PharmacyController
         }
     }
 
-    /// <summary>Dashboard shortcut: "status:LowStock" (Medicines) or "dispense:{PrescriptionID}" (Prescriptions).</summary>
+    /// <summary>Shortcuts: "status:LowStock" (Medicines), "dispense:{PrescriptionID}" or "visit:{AppointmentID}" (Prescriptions).</summary>
     public string StartIntent { get; set; }
+
+    /// <summary>Called by the workspace when the page is already open (the bell or popup "View" for another visit).</summary>
+    public async Task ShowVisitAsync(int appointmentId)
+    {
+        if (_prescriptionsPage == null) return;
+        _visitFilter = appointmentId;
+        _prescriptionsPage.OpenToDispense();
+        await RefreshAsync();
+    }
 
     private async Task RefreshAsync()
     {
@@ -421,22 +516,31 @@ public sealed class PharmacyController
         var summary = await _prescriptions.GetSummaryAsync(ClinicId, DateTime.Today);
         if (page.CurrentTab == 0)
         {
-            var items = await GetPrescriptionsToDispenseAsync(page.CurrentSearch, page.CurrentVetId, page.CurrentFrom, page.CurrentTo);
+            var items = await GetPrescriptionsToDispenseAsync(page.CurrentSearch, page.CurrentVetId, page.CurrentFrom, page.CurrentTo, _visitFilter);
+            string visitLabel = null;
+            if (_visitFilter != null)
+            {
+                // Settled already (or a wrong link): say so, and show the whole list.
+                if (items.Count == 0) { _visitFilter = null; items = await GetPrescriptionsToDispenseAsync(page.CurrentSearch, page.CurrentVetId, page.CurrentFrom, page.CurrentTo); }
+                else visitLabel = items[0].PetName + " (" + items[0].OwnerName + ")";
+            }
             if (mine != _refreshNumber) return;
             page.ShowSummary(summary);
+            page.ShowVisitFilter(visitLabel);
             page.ShowToDispense(items);
         }
         else
         {
-            var result = await GetDispensedPrescriptionsAsync(page.CurrentSearch, page.CurrentVetId, page.CurrentFrom, page.CurrentTo, _dispensedPage);
+            var result = await GetPrescriptionHistoryAsync(page.CurrentSearch, page.CurrentVetId, page.CurrentFrom, page.CurrentTo, page.CurrentStatus, _dispensedPage);
             if (result.Items.Count == 0 && _dispensedPage > 1)
             {
                 _dispensedPage--;
-                result = await GetDispensedPrescriptionsAsync(page.CurrentSearch, page.CurrentVetId, page.CurrentFrom, page.CurrentTo, _dispensedPage);
+                result = await GetPrescriptionHistoryAsync(page.CurrentSearch, page.CurrentVetId, page.CurrentFrom, page.CurrentTo, page.CurrentStatus, _dispensedPage);
             }
             if (mine != _refreshNumber) return;
             page.ShowSummary(summary);
-            page.ShowDispensed(result);
+            page.ShowVisitFilter(null);
+            page.ShowHistory(result);
         }
     }
 
@@ -643,9 +747,45 @@ public sealed class PharmacyController
         await RefreshAsync();
         if (print)
         {
-            foreach (var p in done) p.DispensedAt = DateTime.Now;
+            foreach (var p in done) p.ResolvedAt = DateTime.Now;
             await PrintLabelsAsync(done);
         }
+    }
+
+    // Not dispensed / Undo ----------------------------------------------------------------------------------------
+
+    private async Task OpenNotDispensedAsync(IReadOnlyList<PharmacyPrescription> items)
+    {
+        if (!CanManage || items.Count == 0) return;
+        _marking = items;
+        await _notDispensedDialog.ShowAsync(items);
+    }
+
+    private async Task ConfirmNotDispensedAsync()
+    {
+        var items = _marking;
+        if (items == null) return;
+        _notDispensedDialog.SetBusy(true);
+        OperationResult result;
+        try { result = await MarkNotDispensedAsync(items, _notDispensedDialog.Reason, _notDispensedDialog.Note); }
+        catch (SqlException) { result = OperationResult.Fail(DatabaseError); }
+        finally { _notDispensedDialog.SetBusy(false); }
+
+        if (!result.Ok) { _notDispensedDialog.ShowResult(result); return; }
+        _marking = null;
+        await _notDispensedDialog.HideAsync();
+        ShowToast(result.Message);
+        await RefreshAsync();
+    }
+
+    private async Task UndoAsync(PharmacyPrescription p)
+    {
+        OperationResult result;
+        try { result = await UndoNotDispensedAsync(p); }
+        catch (SqlException) { result = OperationResult.Fail(DatabaseError); }
+        if (result.Ok) ShowToast(result.Message);
+        else await ShowInfoAsync("Can’t undo", result.Message, "circle-alert");
+        await RefreshAsync();
     }
 
     private static string Possessive(string name) => string.IsNullOrEmpty(name) ? "the owner's" : name + (name.EndsWith("s", StringComparison.OrdinalIgnoreCase) ? "'" : "'s");

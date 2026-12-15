@@ -19,6 +19,8 @@ public sealed class ReadyToBillVisit
     public string Reason { get; set; }
     public int Vaccines { get; set; }
     public int Medicines { get; set; }
+    /// <summary>Prescriptions still Pending: the bill can't be created yet (dispensing alerts rule 1).</summary>
+    public int ToDispense { get; set; }
 
     /// <summary>"Consultation, 1 vaccine, 2 medicines".</summary>
     public string ItemsText
@@ -52,8 +54,11 @@ public sealed class BillDraft
     /// <summary>Vaccine and Medicine items (read-only on the page).</summary>
     public List<BillItem> FixedItems { get; set; } = new();
 
-    /// <summary>Prescriptions of the visit not dispensed yet (added to the bill when dispensed, rule 7).</summary>
-    public int NotDispensed { get; set; }
+    /// <summary>Prescriptions of the visit still Pending (the bill is blocked until they are settled).</summary>
+    public int Pending { get; set; }
+
+    /// <summary>Prescriptions marked Not dispensed: not on the bill (the note on the Create bill page).</summary>
+    public List<(string MedicineName, string Reason)> NotDispensedItems { get; set; } = new();
 
     /// <summary>The visit's bill if it already has one (not Void).</summary>
     public int? ExistingBillId { get; set; }
@@ -89,7 +94,7 @@ public sealed class BillingSummary
     public int ReadyToBill { get; set; }
 }
 
-public enum CreateBillResult { Created, AlreadyBilled, NotCompleted }
+public enum CreateBillResult { Created, AlreadyBilled, NotCompleted, PendingPrescriptions }
 
 public enum BillChangeResult { Saved, NotFound, Locked }
 
@@ -130,7 +135,9 @@ SELECT a.AppointmentID, a.AppointmentDate, a.AppointmentTime, p.PetName, p.Speci
        (SELECT COUNT(*) FROM Vaccination x JOIN MedicalRecord r ON r.RecordID = x.RecordID
         WHERE r.AppointmentID = a.AppointmentID AND r.IsDeleted = 0 AND x.IsDeleted = 0),
        (SELECT COUNT(*) FROM Prescription x JOIN MedicalRecord r ON r.RecordID = x.RecordID
-        WHERE r.AppointmentID = a.AppointmentID AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.IsDispensed = 1)
+        WHERE r.AppointmentID = a.AppointmentID AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.DispenseStatus = 'Dispensed'),
+       (SELECT COUNT(*) FROM Prescription x JOIN MedicalRecord r ON r.RecordID = x.RecordID
+        WHERE r.AppointmentID = a.AppointmentID AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.DispenseStatus = 'Pending')
 FROM Appointment a
 JOIN Pet p ON p.PetID = a.PetID
 JOIN Owner o ON o.OwnerID = p.OwnerID
@@ -160,10 +167,24 @@ ORDER BY a.AppointmentDate, a.AppointmentTime, a.AppointmentID;";
                 VetName = "Dr. " + PersonName.Join(r.GetString(7), r.GetString(8)),
                 Reason = r.GetString(9),
                 Vaccines = r.GetInt32(10),
-                Medicines = r.GetInt32(11)
+                Medicines = r.GetInt32(11),
+                ToDispense = r.GetInt32(12)
             });
         }
         return list;
+    }
+
+    /// <summary>Pending prescriptions of a visit of the clinic (the "Can't create the bill yet" count).</summary>
+    public async Task<int> CountPendingPrescriptionsAsync(int clinicId, int appointmentId)
+    {
+        await using var connection = await Database.OpenAsync();
+        await using var command = new SqlCommand(@"
+SELECT COUNT(*) FROM Prescription x JOIN MedicalRecord r ON r.RecordID = x.RecordID
+JOIN Appointment a ON a.AppointmentID = r.AppointmentID AND a.ClinicID = @C
+WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.DispenseStatus = 'Pending';", connection);
+        command.Parameters.AddWithValue("@C", clinicId);
+        command.Parameters.AddWithValue("@A", appointmentId);
+        return (int)await command.ExecuteScalarAsync();
     }
 
     /// <summary>The visit and what it used (section 3.B). Null if it isn't a visit of the clinic.</summary>
@@ -174,7 +195,7 @@ SELECT a.AppointmentID, a.Status, a.AppointmentDate, a.AppointmentTime, a.Reason
        o.FirstName, o.LastName, o.ContactNo, v.FirstName, v.LastName, cl.ConsultationFee,
        (SELECT TOP 1 b.BillID FROM Bill b WHERE b.AppointmentID = a.AppointmentID AND b.IsDeleted = 0 AND b.Status <> 'Void' ORDER BY b.BillID),
        (SELECT COUNT(*) FROM Prescription x JOIN MedicalRecord r ON r.RecordID = x.RecordID
-        WHERE r.AppointmentID = a.AppointmentID AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.IsDispensed = 0)
+        WHERE r.AppointmentID = a.AppointmentID AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.DispenseStatus = 'Pending')
 FROM Appointment a
 JOIN Pet p ON p.PetID = a.PetID
 JOIN Owner o ON o.OwnerID = p.OwnerID
@@ -182,7 +203,13 @@ JOIN [User] v ON v.UserID = a.VetID
 JOIN Clinic cl ON cl.ClinicID = a.ClinicID
 WHERE a.AppointmentID = @A AND a.ClinicID = @ClinicID AND a.IsDeleted = 0;
 
-" + FixedItemsSql + ";";
+" + FixedItemsSql + @";
+
+SELECT m.MedicineName, ISNULL(x.NotDispensedReason, 'Other')
+FROM Prescription x JOIN MedicalRecord r ON r.RecordID = x.RecordID JOIN Medicine m ON m.MedicineID = x.MedicineID
+JOIN Appointment a ON a.AppointmentID = r.AppointmentID AND a.ClinicID = @ClinicID
+WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.DispenseStatus = 'NotDispensed'
+ORDER BY x.PrescriptionID;";
 
         await using var connection = await Database.OpenAsync();
         await using var command = new SqlCommand(sql, connection);
@@ -206,11 +233,14 @@ WHERE a.AppointmentID = @A AND a.ClinicID = @ClinicID AND a.IsDeleted = 0;
             // System settings → Clinic.ConsultationFee (this clinic's own value, else the default); the old column is the fallback.
             ConsultationFee = Helpers.SettingsCache.ClinicId == clinicId ? Helpers.SettingsCache.GetMoney(SettingKeys.ConsultationFee) : r.GetDecimal(13),
             ExistingBillId = r.IsDBNull(14) ? null : r.GetInt32(14),
-            NotDispensed = r.GetInt32(15)
+            Pending = r.GetInt32(15)
         };
         await r.NextResultAsync();
         while (await r.ReadAsync())
             draft.FixedItems.Add(new BillItem { MedicineId = r.GetInt32(0), ItemType = r.GetString(1), Description = r.GetString(2), Quantity = r.GetInt32(3), UnitPrice = r.GetDecimal(4), IsTaxable = r.GetBoolean(5) });
+        await r.NextResultAsync();
+        while (await r.ReadAsync())
+            draft.NotDispensedItems.Add((r.GetString(0), r.GetString(1)));
         return draft;
     }
 
@@ -223,7 +253,7 @@ WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0
 UNION ALL
 SELECT m.MedicineID, 'Medicine', LEFT(m.MedicineName + ' × ' + CAST(x.Quantity AS varchar(10)) + ' ' + m.Unit, 100), x.Quantity, m.UnitPrice, m.IsTaxable
 FROM Prescription x JOIN MedicalRecord r ON r.RecordID = x.RecordID JOIN Medicine m ON m.MedicineID = x.MedicineID
-WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.IsDispensed = 1";
+WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.DispenseStatus = 'Dispensed'";
 
     // Create -----------------------------------------------------------------------------------------------------
 
@@ -254,6 +284,15 @@ WHERE a.AppointmentID = @A AND a.ClinicID = @C AND a.IsDeleted = 0 AND a.Status 
             {
                 c.Parameters.AddWithValue("@A", appointmentId);
                 if ((int)await c.ExecuteScalarAsync() > 0) { await tx.RollbackAsync(); return (CreateBillResult.AlreadyBilled, 0); }
+            }
+            // Dispensing alerts rule 1: no bill while a prescription of the visit is still Pending (locked, so a
+            // pharmacist's Undo can't slip in between this check and the bill).
+            await using (var c = new SqlCommand(@"
+SELECT COUNT(*) FROM Prescription x WITH (UPDLOCK, HOLDLOCK) JOIN MedicalRecord r ON r.RecordID = x.RecordID
+WHERE r.AppointmentID = @A AND r.IsDeleted = 0 AND x.IsDeleted = 0 AND x.DispenseStatus = 'Pending';", connection, tx))
+            {
+                c.Parameters.AddWithValue("@A", appointmentId);
+                if ((int)await c.ExecuteScalarAsync() > 0) { await tx.RollbackAsync(); return (CreateBillResult.PendingPrescriptions, 0); }
             }
 
             // Next number of the year for this clinic (locked so two cashiers can't get the same one).

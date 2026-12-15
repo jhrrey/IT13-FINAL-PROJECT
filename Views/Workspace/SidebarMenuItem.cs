@@ -13,6 +13,8 @@ public sealed class SidebarMenuItem : ContentView
     private readonly Border _root;
     private readonly LucideIcon _icon;
     private readonly Label _label;
+    private readonly Border _badge;
+    private readonly Label _badgeText;
     private bool _active;
     private bool _hover;
 
@@ -36,18 +38,38 @@ public sealed class SidebarMenuItem : ContentView
             LineBreakMode = LineBreakMode.TailTruncation
         };
 
+        // Red count on the right (e.g. Prescriptions to dispense); hidden at 0.
+        _badgeText = new Label { FontFamily = "DMSansBold", FontSize = 11.5, TextColor = Colors.White, HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center };
+        _badge = new Border
+        {
+            IsVisible = false,
+            MinimumWidthRequest = 22,
+            HeightRequest = 22,
+            Padding = new Thickness(6, 0),
+            StrokeThickness = 0,
+            StrokeShape = new RoundRectangle { CornerRadius = 11 },
+            BackgroundColor = ThemeResources.Color("Danger"),
+            VerticalOptions = LayoutOptions.Center,
+            Content = _badgeText
+        };
+
+        var row = new Grid
+        {
+            ColumnSpacing = 16,
+            VerticalOptions = LayoutOptions.Center,
+            ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) }
+        };
+        row.Add(_icon, 0, 0);
+        row.Add(_label, 1, 0);
+        row.Add(_badge, 2, 0);
+
         _root = new Border
         {
             HeightRequest = 48,
             Padding = new Thickness(12, 0),
             StrokeThickness = 0,
             StrokeShape = new RoundRectangle { CornerRadius = 8 },
-            Content = new HorizontalStackLayout
-            {
-                Spacing = 16,
-                VerticalOptions = LayoutOptions.Center,
-                Children = { _icon, _label }
-            }
+            Content = row
         };
         Content = _root;
 
@@ -68,6 +90,14 @@ public sealed class SidebarMenuItem : ContentView
     public event EventHandler Clicked;
 
     public ModuleItem Item { get; }
+
+    /// <summary>The red count ("99+" past 99); hidden at 0.</summary>
+    public void SetBadge(int count, string description = null)
+    {
+        _badge.IsVisible = count > 0;
+        _badgeText.Text = count > 99 ? "99+" : count.ToString();
+        SemanticProperties.SetDescription(this, count > 0 && description != null ? Item.Label + ", " + description : Item.Label);
+    }
 
     public bool IsActive
     {

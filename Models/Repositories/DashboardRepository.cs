@@ -21,10 +21,10 @@ public sealed record RecentRecord(int RecordId, DateTime Date, string PetName, s
 public sealed record UnfinishedVisit(Appointment Appointment, DateTime? DraftSavedAt);
 
 /// <summary>A today's-queue row with its bill (if any), so the staff dashboard can pick the next action.</summary>
-public sealed record QueueItem(Appointment Appointment, int? BillId, string BillStatus, decimal Balance);
+public sealed record QueueItem(Appointment Appointment, int? BillId, string BillStatus, decimal Balance, int ToDispense = 0);
 
 /// <summary>A "Ready to bill / Unpaid" row: a completed visit without a bill, or an open bill with a balance.</summary>
-public sealed record BillingTask(int? AppointmentId, int? BillId, string OwnerName, string PetName, decimal Balance, DateTime When)
+public sealed record BillingTask(int? AppointmentId, int? BillId, string OwnerName, string PetName, decimal Balance, DateTime When, int ToDispense = 0)
 {
     public bool NeedsBill => BillId == null;
 }
@@ -79,6 +79,10 @@ public sealed class StaffDashboardData
     public int ToDispense { get; set; }
     public int ReadyToBill { get; set; }
     public decimal CollectedToday { get; set; }
+
+    /// <summary>CRM features: owners on the Follow-ups list today (not hidden by a recent contact).</summary>
+    public int FollowUpsToday { get; set; }
+
     public IReadOnlyList<QueueItem> Queue { get; set; } = Array.Empty<QueueItem>();
     public IReadOnlyList<PharmacyPrescription> Dispense { get; set; } = Array.Empty<PharmacyPrescription>();
     public IReadOnlyList<BillingTask> BillingTasks { get; set; } = Array.Empty<BillingTask>();
@@ -317,14 +321,20 @@ WHERE b.ClinicID = @C AND b.IsDeleted = 0 AND b.Status <> 'Void' AND a.Appointme
             await using var r = await c.ExecuteReaderAsync();
             while (await r.ReadAsync()) bills[r.GetInt32(0)] = (r.GetInt32(1), r.GetString(2), r.GetDecimal(3));
         }
-        data.Queue = todays.Where(a => a.Status != AppointmentStatuses.Cancelled)
-            .OrderBy(a => a.AppointmentTime)
-            .Select(a => bills.TryGetValue(a.AppointmentId, out var b) ? new QueueItem(a, b.BillId, b.Status, b.Balance) : new QueueItem(a, null, null, 0))
-            .ToList();
-
+        // Pending prescriptions per visit: a completed visit with some shows "Dispense first" instead of "Create bill".
         var dispense = await _prescriptions.GetToDispenseAsync(clinicId, null, null, null, null);
         data.ToDispense = dispense.Count;
         data.Dispense = dispense.Take(ListSize).ToList();
+        var pendingByVisit = dispense.GroupBy(p => p.AppointmentId).ToDictionary(g => g.Key, g => g.Count());
+
+        data.Queue = todays.Where(a => a.Status != AppointmentStatuses.Cancelled)
+            .OrderBy(a => a.AppointmentTime)
+            .Select(a =>
+            {
+                int pending = pendingByVisit.TryGetValue(a.AppointmentId, out int n) ? n : 0;
+                return bills.TryGetValue(a.AppointmentId, out var b) ? new QueueItem(a, b.BillId, b.Status, b.Balance, pending) : new QueueItem(a, null, null, 0, pending);
+            })
+            .ToList();
 
         var summary = await _billing.GetSummaryAsync(clinicId, today);
         data.ReadyToBill = summary.ReadyToBill;
@@ -332,7 +342,7 @@ WHERE b.ClinicID = @C AND b.IsDeleted = 0 AND b.Status <> 'Void' AND a.Appointme
 
         // Ready to bill first (oldest visit first), then open bills with a balance (oldest first).
         var tasks = (await _billing.GetReadyToBillAsync(clinicId, null))
-            .Select(v => new BillingTask(v.AppointmentId, null, v.OwnerName, v.PetName, 0, v.VisitDate + v.VisitTime)).ToList();
+            .Select(v => new BillingTask(v.AppointmentId, null, v.OwnerName, v.PetName, 0, v.VisitDate + v.VisitTime, v.ToDispense)).ToList();
         foreach (string status in new[] { BillStatuses.Partial, BillStatuses.Unpaid })
         {
             var open = await _billing.SearchBillsAsync(new BillQuery { ClinicId = clinicId, Status = status, Page = 1, PageSize = ListSize });

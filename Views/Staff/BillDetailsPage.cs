@@ -245,7 +245,7 @@ public sealed class BillDetailsPage : ContentView
         View balance = fullyPaid
             ? Badges.Pill("Fully paid", "CompletedText", "Mint")
             : new Label { Text = CurrencyHelper.Peso(b.Balance), FontFamily = "NunitoExtraBold", FontSize = 26, TextColor = ThemeResources.Color(b.Balance > 0 ? "Orange" : "Navy") };
-        Row(new Label { Text = "Balance", FontFamily = "DMSansBold", FontSize = 16, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, balance);
+        Row(new Label { Text = "Payable", FontFamily = "DMSansBold", FontSize = 16, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, balance);
         return new Border { Style = ThemeResources.Get<Style>("WorkspaceCard"), Padding = new Thickness(20, 16), VerticalOptions = LayoutOptions.Start, Content = grid };
     }
 

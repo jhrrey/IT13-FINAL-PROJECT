@@ -77,9 +77,9 @@ The system aims to:
 2. **Owner arrives and checks in.** For a guest, the staff registers the owner and pet at this step (or matches an existing owner by contact no.). The appointment is then marked "Checked In."
 3. **No-show or cancelled guests** are never added to Owner Records or Pet Profiles. Their guest details are cleared after 30 days, and only the appointment's date, vet, and status are kept for reports.
 4. **Consultation.** The vet looks at the pet's history and records the diagnosis, treatment, and any prescription.
-5. **Vaccination (if needed).** The vet records the vaccine and its next due date.
-6. **Dispense medicine.** The staff dispenses the prescribed medicine, and the stock goes down automatically.
-7. **Billing and payment.** The cashier creates the bill, records the payment, and prints the receipt. The appointment is marked "Completed."
+5. **Vaccination (if needed).** The vet adds the vaccine and its next due date to the consultation. While the visit is a draft, nothing changes in the stock. When the vet clicks **Save & complete visit**, the vaccine is recorded, the stock goes down (a "Vaccine Used" transaction), and the visit is completed, all in one step. If a vaccine is out of stock or expired, the visit isn't completed.
+6. **Dispense medicine (before billing).** When the vet completes the visit, the staff is alerted (red count on Prescriptions, the bell, and a popup). The staff dispenses each prescription (the stock goes down automatically) or marks it **Not dispensed** with a reason (e.g. the owner declined; no stock change, not billed).
+7. **Billing and payment.** The cashier creates the bill (only once no prescription is still pending), records the payment, and prints the receipt. The appointment is marked "Completed."
 8. **Owner receives records.** Printed receipt and medical/vaccination records are given to the owner.
 9. **Reports.** The administrator generates reports from the saved data.
 
@@ -212,3 +212,20 @@ The system aims to:
 - **Database:** Bill gets SubtotalAmount, TaxAmount, TaxMode and TaxRate; BillItem and Medicine get IsTaxable; Clinic gets TIN; four new SystemSetting rows (`Tax.Mode`, `Tax.Label`, `Tax.Rate`, `Tax.ConsultationTaxable`). No new table.
 - Each bill keeps the tax mode and rate it was created with, so old bills never change. Receipts show the TIN and a tax breakdown. Reports add **Sales & tax summary** (#18).
 - **Documents:** `VetCare_Tax_Feature.md` describes the feature; the Billing, System Settings, Pharmacy and Reports module files list their tax changes.
+
+---
+
+## 14. CRM: Follow-ups and owner history (see `VetCare_CRM_Features.md`)
+
+- **Follow-ups page** (PET CARE): who the clinic should contact today and why. The reasons are vaccines due or overdue, tomorrow's appointments, missed appointments, unpaid balances, and owners not seen in a long time. Staff call or text outside the system and log the result. No SMS service is needed, and the list is never used for marketing.
+- **Owner history summary** on Owner details: client since, visits, totals, balance, no-shows, a visit timeline and the contact history.
+- **Database:** one new table, **ContactLog** (19 tables in total). Contact logs are never edited or deleted. Guests are linked by appointment only, never by name or number. There are four new `Crm.` settings.
+
+---
+
+## 15. Prescription dispensing alerts (see `VetCare_Prescription_Dispensing_Alerts.md`)
+
+- **Prescription table:** `IsDispensed`, `DispensedAt` and `DispensedBy` are replaced by **DispenseStatus** (Pending, Dispensed, NotDispensed), **NotDispensedReason**, **ResolvedBy** and **ResolvedAt** (migration `018_dispensing_alerts.sql`; old rows: 1 → Dispensed, 0 → Pending). No new table.
+- **Alerts:** a red count on the "Prescriptions" sidebar item, a bell for Cashier/Staff listing visits waiting at the pharmacy (Administrators and the Super Admin keep the Critical-events bell), and a popup when a vet completes a visit with prescriptions. Checked every 60 seconds.
+- **Prescriptions page:** a Waiting column (amber past `Pharmacy.DispenseWarnMinutes`, default 15), "Mark as not dispensed" with a required reason, and a History tab with Undo until the bill is created.
+- **Billing:** a bill can't be created while any prescription of the visit is Pending ("Dispense first"). Not dispensed medicines are never billed and change no stock.

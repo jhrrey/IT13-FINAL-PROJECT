@@ -40,10 +40,7 @@ public sealed class VaccinationSummary
 public enum VaccinationSaveResult
 {
     Saved,
-    NotFound,
-
-    /// <summary>Rule 4: the newly chosen vaccine has no stock.</summary>
-    OutOfStock
+    NotFound
 }
 
 /// <summary>
@@ -282,21 +279,12 @@ WHERE v.VaccinationID = @ID AND v.IsDeleted = 0 AND v.GivenBy = @U;", connection
                 status = r.GetString(3);
             }
 
-            if (oldMedicine != changed.MedicineId && status == AppointmentStatuses.Completed)
-            {
-                await VisitCharges.ReturnVaccineAsync(connection, tx, clinicId, appointmentId, recordId, oldMedicine, userId);
-                if (!await VisitCharges.GiveVaccineAsync(connection, tx, clinicId, appointmentId, recordId, changed.MedicineId, changed.DoseNo, userId))
-                {
-                    await tx.RollbackAsync();
-                    return (VaccinationSaveResult.OutOfStock, changed.VaccineName);
-                }
-            }
-
+            // The vaccine itself is locked once the visit is completed (its stock was already taken); only the
+            // dose no. and next due date change here.
             await using (var c = new SqlCommand(@"
-UPDATE Vaccination SET MedicineID = @M, DoseNo = @Dose, NextDueDate = @Next, UpdatedAt = GETDATE(), SyncStatus = 'Synced'
+UPDATE Vaccination SET DoseNo = @Dose, NextDueDate = @Next, UpdatedAt = GETDATE(), SyncStatus = 'Synced'
 WHERE VaccinationID = @ID;", connection, tx))
             {
-                c.Parameters.AddWithValue("@M", changed.MedicineId);
                 c.Parameters.AddWithValue("@Dose", changed.DoseNo);
                 c.Parameters.Add(new SqlParameter("@Next", SqlDbType.Date) { Value = (object)changed.NextDueDate?.Date ?? DBNull.Value });
                 c.Parameters.AddWithValue("@ID", changed.VaccinationId);

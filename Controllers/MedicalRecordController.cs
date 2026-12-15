@@ -118,7 +118,10 @@ public sealed class MedicalRecordController
             Pet = pet,
             Record = record,
             Prescriptions = record == null ? Array.Empty<RecordPrescription>() : await _records.GetPrescriptionsAsync(record.RecordId),
-            Vaccinations = record == null ? Array.Empty<RecordVaccination>() : await _vaccinations.GetByRecordAsync(ClinicId, record.RecordId),
+            // In consultation the vaccines are draft rows (not given yet); a completed record's are the real ones.
+            Vaccinations = record == null ? Array.Empty<RecordVaccination>()
+                : appointment.Status == AppointmentStatuses.InConsultation ? await _records.GetDraftVaccinesAsync(record.RecordId)
+                : await _vaccinations.GetByRecordAsync(ClinicId, record.RecordId),
             PetVaccinations = await _vaccinations.GetByPetAsync(ClinicId, petId),
             PreviousVisits = await _records.GetPetHistoryAsync(ClinicId, petId, record?.RecordId, take: 5),
             Medicines = await _medicines.GetActiveAsync(ClinicId),
@@ -156,16 +159,39 @@ public sealed class MedicalRecordController
         if (editMode && (existing == null || !CanEditRecord(existing)))
             return OperationResult.Fail("This record is locked. Add a note instead.");                  // rule 11
 
+        // Vaccines are only part of a consultation that is still in progress; a completed record's are locked.
+        bool vaccinesLocked = existing != null && !existing.IsDraft;
+        int previousVaccines = existing == null ? 0
+            : existing.IsDraft ? (await _records.GetDraftVaccinesAsync(existing.RecordId)).Count
+            : existing.VaccinationCount;
+        if (vaccinesLocked) vaccinations = Array.Empty<RecordVaccination>();
+
         var (result, recordId, detail) = await _records.SaveConsultationAsync(ClinicId, record, prescriptions, vaccinations, complete);
         if (result == RecordSaveResult.OutOfStock)
-            return OperationResult.Fail(detail + " is out of stock, so nothing was saved. Remove it or add stock first.");
+            return OperationResult.Fail(detail + " is out of stock, so the visit wasn’t completed and nothing was saved. Remove it or ask the staff to add stock.");
+        if (result == RecordSaveResult.VaccineExpired)
+            return OperationResult.Fail(detail + " is expired, so the visit wasn’t completed and nothing was saved. Remove it or ask the staff to replace the stock.");
         if (result != RecordSaveResult.Saved)
             return OperationResult.Fail(complete
                 ? "This visit is no longer in consultation with you, so it can’t be completed here."
                 : "This visit is no longer in consultation with you, so the record can’t be saved.");
         record.RecordId = recordId;
-        await LogRecordSaveAsync(existing, record, prescriptions, vaccinations, complete);
+        await LogRecordSaveAsync(existing, record, prescriptions, vaccinations, complete, vaccinesLocked ? vaccinations.Count : previousVaccines);
+        if (complete) await LogVaccineStockUsedAsync(record, vaccinations);
         return OperationResult.Success(complete ? "Visit completed." : "Saved.");
+    }
+
+    /// <summary>Vaccination rule 5: one Pharmacy "Adjust" entry per vaccine when completing the visit took it from stock.</summary>
+    private async Task LogVaccineStockUsedAsync(MedicalRecord record, IReadOnlyList<RecordVaccination> vaccinations)
+    {
+        foreach (var group in vaccinations.GroupBy(v => v.MedicineId))
+        {
+            string name = group.First().VaccineName;
+            int count = group.Count();
+            await AuditLogger.LogAsync(_session, AuditModules.Pharmacy, AuditActions.Adjust,
+                "Vaccine stock used: " + name + " ×" + count + " for " + (record.PetName ?? "the pet") + " (visit completed).", AuditSeverity.Info,
+                "Medicine", group.Key, name);
+        }
     }
 
     public async Task<OperationResult> AddNoteAsync(int recordId, string note)
@@ -189,7 +215,7 @@ public sealed class MedicalRecordController
     private static string RecordLabel(MedicalRecord r) => (r.PetName ?? "Pet") + " · " + r.RecordDate.ToString("MMM d, yyyy");
 
     private async Task LogRecordSaveAsync(MedicalRecord before, MedicalRecord after, IReadOnlyList<RecordPrescription> prescriptions,
-        IReadOnlyList<RecordVaccination> vaccinations, bool complete)
+        IReadOnlyList<RecordVaccination> vaccinations, bool complete, int previousVaccineCount)
     {
         after.PetName ??= before?.PetName;
         if (after.RecordDate == default) after.RecordDate = before?.RecordDate ?? DateTime.Today;
@@ -200,7 +226,7 @@ public sealed class MedicalRecordController
         if (before == null || before.Treatment?.Trim() != after.Treatment?.Trim()) changed.Add("Treatment");
         if (before == null || before.Notes?.Trim() != after.Notes?.Trim()) changed.Add("Notes");
         if (before == null ? prescriptions?.Count > 0 : prescriptions?.Count != before.PrescriptionCount) changed.Add("Prescriptions");
-        if (before == null ? vaccinations?.Count > 0 : vaccinations?.Count != before.VaccinationCount) changed.Add("Vaccinations");
+        if ((vaccinations?.Count ?? 0) != previousVaccineCount) changed.Add("Vaccinations");
         if (before != null && changed.Count == 0 && !complete) return;
 
         string pet = after.PetName ?? "the pet";
@@ -214,12 +240,15 @@ public sealed class MedicalRecordController
 
     // Validation (rules 5, 6, 8, 9) ---------------------------------------------------------------------
 
-    /// <param name="alreadyGiven">Vaccines already saved on a completed record (their dose is taken from stock already).</param>
+    /// <param name="completeVisit">
+    /// True for "Save &amp; complete visit": every vaccine must then be in stock and not expired (a draft can hold one
+    /// without stock; the repository checks again inside the completion transaction).
+    /// </param>
     public static Dictionary<string, string> Validate(ConsultationFormData data, IReadOnlyList<Medicine> medicines, DateTime today,
         out MedicalRecord record, out List<RecordPrescription> prescriptions, out List<RecordVaccination> vaccinations,
-        IReadOnlyCollection<int> alreadyGiven = null)
+        bool completeVisit = false)
     {
-        var stillCharged = alreadyGiven?.ToList() ?? new List<int>();
+        var requestedDoses = new Dictionary<int, int>();
         var errors = new Dictionary<string, string>();
         record = null;
         prescriptions = new List<RecordPrescription>();
@@ -246,9 +275,10 @@ public sealed class MedicalRecordController
         {
             var row = data.Prescriptions[i];
             string key = ConsultationFormData.PrescriptionField(i);
-            if (row.IsDispensed)
+            if (row.IsSettled)
             {
-                prescriptions.Add(new RecordPrescription { PrescriptionId = row.PrescriptionId, MedicineId = row.MedicineId, IsDispensed = true });
+                // Kept as saved (the repository only replaces Pending rows); the status here just marks it settled.
+                prescriptions.Add(new RecordPrescription { PrescriptionId = row.PrescriptionId, MedicineId = row.MedicineId, DispenseStatus = DispenseStatuses.Dispensed });
                 continue;
             }
             if (row.IsEmpty) continue;
@@ -276,10 +306,18 @@ public sealed class MedicalRecordController
             if (row.IsEmpty) continue;
             var vaccine = medicines.FirstOrDefault(m => m.MedicineId == row.MedicineId && m.IsVaccine);
             if (vaccine == null) { errors[key] = "Pick a vaccine (a medicine of the category Vaccine)."; continue; }   // rule 9
-            // Vaccination rule 4: at least 1 in stock (a dose already taken for this record doesn't need more).
-            bool alreadyTaken = stillCharged.Remove(vaccine.MedicineId);
-            if (!alreadyTaken && vaccine.IsExpired) { errors[key] = "This vaccine is expired"; continue; }   // pharmacy rule 10
-            if (!alreadyTaken && !vaccine.InStock) { errors[key] = "This vaccine is out of stock"; continue; }
+            // Vaccination rule 4: stock is only taken at completion, so only completing needs it (one per dose row).
+            if (completeVisit)
+            {
+                requestedDoses[vaccine.MedicineId] = requestedDoses.GetValueOrDefault(vaccine.MedicineId) + 1;
+                if (vaccine.IsExpired) { errors[key] = vaccine.MedicineName + " is expired. Remove it or pick another vaccine."; continue; }   // pharmacy rule 10
+                if (!vaccine.InStock) { errors[key] = vaccine.MedicineName + " is out of stock. Remove it or ask the staff to add stock."; continue; }
+                if (requestedDoses[vaccine.MedicineId] > vaccine.StockQty)
+                {
+                    errors[key] = "Only " + vaccine.StockQty + " " + vaccine.MedicineName + " in stock. Remove a row or ask the staff to add stock.";
+                    continue;
+                }
+            }
             if (!int.TryParse(row.DoseNo?.Trim(), out int dose) || dose < 1) { errors[key] = "Enter a dose number of 1 or more."; continue; }
             if (row.NextDue == null || row.NextDue.Value.Date <= today.Date) { errors[key] = "Next due date must be after today"; continue; }
             vaccinations.Add(new RecordVaccination { MedicineId = vaccine.MedicineId, VaccineName = vaccine.MedicineName, DoseNo = dose, NextDueDate = row.NextDue.Value.Date });
@@ -462,11 +500,8 @@ public sealed class MedicalRecordController
     private async Task SaveConsultationAsync(ConsultationPage page, ConsultationData data, bool complete)
     {
         var form = page.Read();
-        // On a completed visit, the vaccines already saved were taken from stock; they don't need stock again.
-        var alreadyGiven = data.Appointment.Status == AppointmentStatuses.Completed
-            ? data.Vaccinations.Select(v => v.MedicineId).ToList()
-            : new List<int>();
-        var errors = Validate(form, data.Medicines, DateTime.Today, out var record, out var prescriptions, out var vaccinations, alreadyGiven);
+        // Vaccines only matter while the visit is in consultation; a completed record's vaccines are locked.
+        var errors = Validate(form, data.Medicines, DateTime.Today, out var record, out var prescriptions, out var vaccinations, completeVisit: complete);
         if (errors.Count > 0)
         {
             page.ShowResult(OperationResult.Invalid(errors));
@@ -477,10 +512,10 @@ public sealed class MedicalRecordController
         if (complete)
         {
             // Confirm first: "Complete Bantay's visit? This saves the record, sends …"
-            int rx = prescriptions.Count(p => !p.IsDispensed), vx = vaccinations.Count;
+            int rx = prescriptions.Count(p => !p.IsSettled), vx = vaccinations.Count;
             string message = "This saves the record" +
                 (rx > 0 ? ", sends " + rx + (rx == 1 ? " prescription" : " prescriptions") + " to the pharmacy" : string.Empty) +
-                (vx > 0 ? ", records " + vx + (vx == 1 ? " vaccine" : " vaccines") : string.Empty) +
+                (vx > 0 ? ", records " + vx + (vx == 1 ? " vaccine and takes it from stock" : " vaccines and takes them from stock") : string.Empty) +
                 ", and marks the appointment as completed.";
             _pendingConfirm = async _ =>
             {

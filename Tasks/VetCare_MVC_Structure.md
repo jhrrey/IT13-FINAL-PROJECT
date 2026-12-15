@@ -390,13 +390,13 @@ builder.Services.AddTransient<PetsPage>();
 
 ## 6. Example flow: Dispensing medicine
 
-1. **View** (`InventoryPage`): Staff picks a prescription and clicks **Dispense**.
+1. **View** (`PrescriptionsPage`): Staff picks a prescription and clicks **Dispense**.
 2. **Controller** (`PharmacyController.Dispense(prescriptionId)`):
    - Checks the role is Cashier/Staff.
-   - Checks the prescription belongs to `Session.ClinicID` and isn't dispensed yet.
-   - Checks there's enough stock.
+   - Checks the prescription belongs to `Session.ClinicID` and is still **Pending**.
+   - Checks there's enough stock and the visit's bill isn't Paid or Void.
 3. **Model** (`PrescriptionRepository`, `MedicineRepository`, `InventoryRepository`), in **one SQL transaction**:
-   - Sets `Prescription.IsDispensed = 1`.
+   - Sets `Prescription.DispenseStatus = 'Dispensed'` (with `ResolvedBy` / `ResolvedAt`).
    - Subtracts the quantity from `Medicine.StockQuantity`.
    - Inserts an `InventoryTransaction` (type = "Stock Out").
 4. **Controller** returns `Result.Ok(...)`, or `Result.Fail("Not enough stock.")`.
@@ -413,7 +413,8 @@ builder.Services.AddTransient<PetsPage>();
 | Appointments | Appointment / AppointmentRepository | AppointmentController | Staff/AppointmentsPage, Veterinarian/VetSchedulePage |
 | Medical Records | MedicalRecord / MedicalRecordRepository | MedicalRecordController | Veterinarian/ConsultationPage |
 | Vaccination | Vaccination / VaccinationRepository | VaccinationController | Veterinarian/VaccinationPage |
-| Pharmacy | Medicine, Prescription, InventoryTransaction / their Repositories | PharmacyController | Staff/InventoryPage |
+| Pharmacy | Medicine, Prescription, InventoryTransaction / their Repositories | PharmacyController | Staff/InventoryPage, Staff/PrescriptionsPage, Shared/DispenseDialogView, Shared/MarkNotDispensedDialog |
+| Dispensing alerts | PrescriptionRepository (pending count, pending by visit) | WorkspaceController (60-second check), PharmacyController, BillingController | Workspace/SidebarMenuItem (red count), Workspace/TopBarView (staff bell), Shared/DispenseAlertToast (popup) |
 | Billing | Bill, BillItem, Payment / BillingRepository | BillingController | Staff/BillingPage |
 | Reports | — / ReportRepository | ReportController | Admin/ReportsPage |
 | Dashboard | — / DashboardRepository | DashboardController | Admin/AdminDashboardPage, Veterinarian/VetDashboardPage, Staff/StaffDashboardPage |
@@ -446,3 +447,17 @@ builder.Services.AddTransient<PetsPage>();
 - [ ] Passwords are hashed, never stored as plain text.
 - [ ] Multi-step saves (dispense, payment) use a SQL transaction.
 - [ ] Styling stays in `Resources/Styles/app.css`.
+
+---
+
+## 10. CRM features (added by `VetCare_CRM_Features.md`)
+
+| Layer | File |
+|---|---|
+| Model | `Models/Entities/ContactLog.cs` (ContactLog, reasons, methods, outcomes, FollowUpItem, OwnerHistory) |
+| Model | `Models/Repositories/ContactLogRepository.cs` (contact logs and the calculated follow-up list) |
+| Model (used) | `OwnerLinksRepository.cs` (owner history summary and visit timeline) |
+| Controller | `Controllers/FollowUpController.cs` (GetFollowUps, GetFollowUpSummary, GetTomorrowReminders, LogContact, GetContactHistory) |
+| Controller | `Controllers/OwnerController.cs` (new GetOwnerHistory; read only for Veterinarians) |
+| View | `Views/Staff/FollowUpsPage.cs`, `Views/Shared/LogContactPanel.cs`, `Views/Shared/OwnerSummaryCard.cs`, `Views/Shared/FollowUpPrintDocument.cs` |
+| Database | `Database/017_crm_followups.sql` |

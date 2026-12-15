@@ -67,6 +67,16 @@ public sealed class WorkspaceController
             topBar.ShowBell(_bellAudit.Allowed);
             topBar.BellRequested += async (s, bell) => await ShowBellAsync(bell);
         }
+        // Dispensing alerts: Cashier/Staff get the bell (visits waiting at the pharmacy) and the popup;
+        // everyone who sees Prescriptions gets the red sidebar count. Checked every 60 seconds.
+        else if (_session.RoleId == RoleIds.CashierStaff && CanOpen(MenuCatalog.Prescriptions))
+        {
+            _dispenseBell = true;
+            topBar.ShowBell(true);
+            topBar.BellRequested += async (s, bell) => await ShowDispenseBellAsync(bell);
+            _view.DispenseToast.ViewRequested += (s, visit) => OpenPrescriptionsForVisit(visit.AppointmentId);
+        }
+        StartDispenseChecks();
         StartConnectionChecks();
         StartSyncChecks();
 
@@ -218,6 +228,114 @@ public sealed class WorkspaceController
         }
     }
 
+    // Dispensing alerts -----------------------------------------------------------------------------------------
+
+    private readonly PrescriptionRepository _dispenseAlerts = new();
+    private bool _dispenseBell;
+    /// <summary>Visits already announced (or waiting at sign-in), so each popup shows once.</summary>
+    private HashSet<int> _announcedVisits;
+    private IReadOnlyList<PendingVisit> _pendingVisits = Array.Empty<PendingVisit>();
+    private bool _checkingDispense;
+    /// <summary>The Prescriptions page's controller while it is open (to filter it without reopening).</summary>
+    private PharmacyController _openPrescriptions;
+
+    private void StartDispenseChecks()
+    {
+        if (_session.ClinicId == null || _session.IsGuest || !CanOpen(MenuCatalog.Prescriptions)) return;
+        var timer = _view.Dispatcher.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(60);
+        timer.Tick += async (s, e) => await CheckDispensingAsync();
+        _view.Loaded += async (s, e) =>
+        {
+            await CheckDispensingAsync();
+            timer.Start();
+        };
+        _view.Unloaded += (s, e) => timer.Stop();
+    }
+
+    /// <summary>
+    /// The sidebar count, the bell count (visits) and, for Cashier/Staff, a popup for each visit that newly has
+    /// pending prescriptions (completed since the last check). Visits already waiting at sign-in don't pop up.
+    /// </summary>
+    private async Task CheckDispensingAsync()
+    {
+        if (_checkingDispense || _session.ClinicId is not int clinicId) return;
+        _checkingDispense = true;
+        try
+        {
+            var visits = await _dispenseAlerts.GetPendingByVisitAsync(clinicId);
+            _pendingVisits = visits;
+            int prescriptions = visits.Sum(v => v.Count);
+            _view.Sidebar.SetBadge(MenuCatalog.Prescriptions, prescriptions, prescriptions + " to dispense");
+            if (!_dispenseBell) return;
+            _view.TopBar.SetBellCount(visits.Count, visits.Count == 1 ? "visit with prescriptions to dispense" : "visits with prescriptions to dispense");
+
+            var fresh = visits.Where(v => _announcedVisits != null && !_announcedVisits.Contains(v.AppointmentId)).ToList();
+            _announcedVisits ??= new HashSet<int>();
+            foreach (var v in visits) _announcedVisits.Add(v.AppointmentId);
+            // A visit stays announced, so an Undo (the pharmacist's own action) doesn't pop it up again.
+            if (fresh.Count > 0) _view.DispenseToast.Show(fresh[^1]);   // the newest; the bell lists the rest
+        }
+        catch (SqlException) { /* checked again in 60 seconds */ }
+        finally { _checkingDispense = false; }
+    }
+
+    /// <summary>Staff bell: visits with pending prescriptions, longest waiting first, with the wait time.</summary>
+    private async Task ShowDispenseBellAsync(View bell)
+    {
+        await CheckDispensingAsync();
+        var visits = _pendingVisits;
+        var C = (Func<string, Color>)Views.Controls.ThemeResources.Color;
+        int warn = Helpers.SettingsCache.GetInt(Models.Entities.SettingKeys.DispenseWarnMinutes);
+
+        var list = new VerticalStackLayout { Spacing = 0, Padding = new Thickness(6, 4) };
+        var title = new Grid { Padding = new Thickness(4, 4, 4, 10), ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
+        title.Add(new Label { Text = "To dispense", FontFamily = "DMSansBold", FontSize = 15.5, TextColor = C("Navy"), VerticalOptions = LayoutOptions.Center }, 0, 0);
+        if (visits.Count > 0) title.Add(Views.Shared.Badges.Pill(visits.Count + (visits.Count == 1 ? " visit" : " visits"), "ConsultText", "WarningSoft"), 1, 0);
+        list.Children.Add(title);
+        if (visits.Count == 0)
+            list.Children.Add(new Label { Text = "Nothing waiting. Prescriptions show up here when a vet completes a visit.", FontSize = 13.5, TextColor = C("BodyText"), LineBreakMode = LineBreakMode.WordWrap, Margin = new Thickness(4, 0, 4, 10) });
+
+        foreach (var v in visits.Take(6))
+        {
+            bool late = v.WaitMinutes > warn;
+            var item = new Grid { Padding = new Thickness(4, 9), ColumnSpacing = 10, ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
+            item.Add(new Views.Controls.LucideIcon { Icon = "pill", StrokeColor = C("ConsultText"), WidthRequest = 16, HeightRequest = 16, VerticalOptions = LayoutOptions.Start, Margin = new Thickness(0, 2, 0, 0) }, 0, 0);
+            item.Add(new VerticalStackLayout
+            {
+                Spacing = 2,
+                Children =
+                {
+                    new Label { Text = v.PetName + " (" + v.OwnerName + ")", FontSize = 13.5, FontFamily = "DMSansBold", TextColor = C("Navy"), LineBreakMode = LineBreakMode.TailTruncation },
+                    new Label { Text = v.CountText + " · " + v.VetName, FontSize = 12, TextColor = C("Muted"), LineBreakMode = LineBreakMode.TailTruncation }
+                }
+            }, 1, 0);
+            if (v.WaitMinutes is int minutes)
+                item.Add(new Label { Text = PendingVisit.WaitText(minutes), FontSize = 12.5, FontFamily = late ? "DMSansBold" : "DMSans", TextColor = C(late ? "ConsultText" : "Muted"), VerticalOptions = LayoutOptions.Center }, 2, 0);
+            var tap = new TapGestureRecognizer();
+            int id = v.AppointmentId;
+            tap.Tapped += (s, e) => { _view.AccountMenu.Hide(); OpenPrescriptionsForVisit(id); };
+            item.GestureRecognizers.Add(tap);
+            Views.Controls.HandCursor.Apply(item);
+            list.Children.Add(new BoxView { HeightRequest = 1, Color = C("BorderColor") });
+            list.Children.Add(item);
+        }
+
+        var viewAll = new Views.Controls.TextLink { Text = "Open Prescriptions", FontSize = 13.5, FontFamily = "DMSansBold", TextColor = C("Orange"), Margin = new Thickness(4, 10, 4, 4) };
+        viewAll.Clicked += (s, e) => { _view.AccountMenu.Hide(); Open(MenuCatalog.Prescriptions); };
+        list.Children.Add(new BoxView { HeightRequest = 1, Color = C("BorderColor") });
+        list.Children.Add(viewAll);
+        _view.AccountMenu.ShowContent(bell, list, 380);
+    }
+
+    /// <summary>Prescriptions → To dispense for one visit (reuses the open page when it is showing).</summary>
+    private void OpenPrescriptionsForVisit(int appointmentId)
+    {
+        if (!CanOpen(MenuCatalog.Prescriptions)) return;
+        if (_activeKey == MenuCatalog.Prescriptions && _openPrescriptions != null) { _ = _openPrescriptions.ShowVisitAsync(appointmentId); return; }
+        Open(MenuCatalog.Prescriptions, intent: "visit:" + appointmentId);
+    }
+
     private string ClinicTitle()
     {
         if (_session.IsGuest) return "VetCare Clinic";
@@ -263,6 +381,17 @@ public sealed class WorkspaceController
             Vaccinations = CanOpen(MenuCatalog.Vaccinations) ? NewVaccinationController() : null
         };
 
+
+
+    /// <summary>Follow-ups (CRM features): booking through Appointments, and a row opens the owner's profile.</summary>
+    private FollowUpController NewFollowUpController()
+    {
+        var followUps = new FollowUpController(_session, new ContactLogRepository(), new OwnerRepository(), _clinics);
+        if (CanOpen(MenuCatalog.Appointments)) followUps.Appointments = NewAppointmentController();
+        if (CanOpen(MenuCatalog.Owners)) followUps.OpenOwner = ownerId => Open(MenuCatalog.Owners, ownerId);
+        return followUps;
+    }
+
     private VaccinationController NewVaccinationController()
     {
         var vaccinations = new VaccinationController(_session, new VaccinationRepository(), new MedicineRepository(),
@@ -295,6 +424,7 @@ public sealed class WorkspaceController
 
     /// <summary>The visit the Billing module should open "Create bill" for next (Appointments → "Create bill").</summary>
     private int? _pendingCreateBill;
+
 
 
     private void OpenCreateBill(int appointmentId)
@@ -366,15 +496,19 @@ public sealed class WorkspaceController
                     OpenActivity = CanOpen(MenuCatalog.AuditTrail) ? userId => Open(MenuCatalog.AuditTrail, intent: "user:" + userId) : null
                 }.CreateView();
 
-            case MenuCatalog.Owners:               // Cashier/Staff (full) and Administrator (view only)
+            case MenuCatalog.Owners:               // Cashier/Staff (full); Administrator and Veterinarian (view only)
             {
                 var owners = new OwnerController(_session, new OwnerRepository(),
                     new OwnerLinksRepository(new PetRepository(), new PetLinksRepository()), NewPetController());
                 if (CanOpen(MenuCatalog.Pets)) owners.OpenPet = petId => Open(MenuCatalog.Pets, petId);
                 if (CanOpen(MenuCatalog.Billing)) owners.OpenBill = billId => Open(MenuCatalog.Billing, billId);
+                if (CanOpen(MenuCatalog.FollowUps)) owners.FollowUps = NewFollowUpController();   // Contact history (not for vets)
                 owners.StartIntent = intent;
                 return owners.CreateView(recordId);
             }
+
+            case MenuCatalog.FollowUps:            // Cashier/Staff (full) and Administrator (view only)
+                return NewFollowUpController().CreateView();
 
             case MenuCatalog.Pets:                 // Cashier/Staff (full), Veterinarian and Administrator (view only)
             {
@@ -391,6 +525,7 @@ public sealed class WorkspaceController
             {
                 var vaccinations = NewVaccinationController();
                 vaccinations.StartIntent = intent;
+                if (CanOpen(MenuCatalog.FollowUps)) vaccinations.FollowUps = NewFollowUpController();   // "Log contact" on due rows
                 return vaccinations.CreateView();
             }
 
@@ -405,8 +540,9 @@ public sealed class WorkspaceController
             {
                 int? createFor = _pendingCreateBill;
                 _pendingCreateBill = null;
-                return new BillingController(_session, new BillingRepository(), _clinics) { StartIntent = intent }
-                    .CreateView(createFor == null ? recordId : null, createFor);
+                var billing = new BillingController(_session, new BillingRepository(), _clinics) { StartIntent = intent };
+                if (CanOpen(MenuCatalog.Prescriptions)) billing.OpenPrescriptions = OpenPrescriptionsForVisit;
+                return billing.CreateView(createFor == null ? recordId : null, createFor);
             }
 
             case MenuCatalog.AuditTrail:           // Administrator (their clinic) and Super Admin (platform)
@@ -425,6 +561,8 @@ public sealed class WorkspaceController
                     new PrescriptionRepository(), new UserRepository(), _clinics);
                 if (CanOpen(MenuCatalog.MedicalRecords)) pharmacy.OpenRecord = id => Open(MenuCatalog.MedicalRecords, id);
                 pharmacy.StartIntent = intent;
+                pharmacy.PendingChanged += () => _view.Dispatcher.Dispatch(async () => await CheckDispensingAsync());
+                _openPrescriptions = item.Key == MenuCatalog.Prescriptions ? pharmacy : null;
                 return pharmacy.CreateView(item.Key == MenuCatalog.Medicines ? PharmacyPage.Medicines : PharmacyPage.Prescriptions);
             }
 

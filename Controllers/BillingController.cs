@@ -31,6 +31,8 @@ public sealed class BillingController
 {
     private const string DatabaseError = "Can’t reach the VetCare database. Check your connection and try again.";
     private const string VoidReasonField = "voidReason";
+    /// <summary>CreateBillAsync's message when prescriptions are still Pending (the page shows the "Can't create the bill yet" dialog).</summary>
+    private const string PendingPrescriptionsCode = "pending-prescriptions";
 
     private readonly UserSession _session;
     private readonly BillingRepository _billing;
@@ -102,6 +104,7 @@ public sealed class BillingController
         {
             CreateBillResult.Created => (OperationResult.Success("Bill created."), billId),
             CreateBillResult.AlreadyBilled => (OperationResult.Fail("This visit already has a bill."), 0),
+            CreateBillResult.PendingPrescriptions => (OperationResult.Fail(PendingPrescriptionsCode), 0),
             _ => (OperationResult.Fail("Bills can only be created for completed visits."), 0)
         };
     }
@@ -280,6 +283,7 @@ public sealed class BillingController
         _list.PageRequested += async (s, p) => { _page = p; await RefreshAsync(); };
         _list.TabChanged += async (s, tab) => { _page = 1; await RefreshAsync(); };
         _list.CreateBillRequested += async (s, v) => await OpenCreateAsync(v.AppointmentId);
+        _list.DispenseFirstRequested += (s, v) => OpenPrescriptions?.Invoke(v.AppointmentId);
         _list.BillSelected += async (s, b) => await OpenDetailsAsync(b.BillId);
         _list.PaymentBillSelected += async (s, id) => await OpenDetailsAsync(id);
         _list.PaymentRequested += async (s, b) => await OpenPaymentAsync(b.BillId);
@@ -309,6 +313,9 @@ public sealed class BillingController
 
     /// <summary>Dashboard shortcut: "tab:bills", "tab:payments" or "pay".</summary>
     public string StartIntent { get; set; }
+
+    /// <summary>Opens Prescriptions filtered to a visit ("Dispense first", "Go to Prescriptions"). Set by the workspace.</summary>
+    public Action<int> OpenPrescriptions { get; set; }
 
     private async Task RefreshAsync()
     {
@@ -386,6 +393,8 @@ public sealed class BillingController
                 await ShowInfoAsync("Not ready to bill", "Bills can only be created for completed visits. This one is " + draft.Status + ".", "circle-alert");
                 return;
             }
+            // Dispensing alerts rule 1 (any route: Ready to bill, Appointments, the dashboard): settle prescriptions first.
+            if (draft.Pending > 0) { await ShowBillBlockedAsync(draft.AppointmentId, draft.PetName, draft.Pending); return; }
 
             var page = new CreateBillPage(draft, TaxHelper.CurrentMode, TaxHelper.CurrentRate, TaxHelper.CurrentLabel, TaxHelper.ConsultationTaxable);
             page.BackRequested += async (s, e) => await BackToListAsync();
@@ -395,6 +404,13 @@ public sealed class BillingController
                 try
                 {
                     var (result, billId) = await CreateBillAsync(draft.AppointmentId, page.ReadLines());
+                    if (!result.Ok && result.Message == PendingPrescriptionsCode)
+                    {
+                        // A prescription went back to Pending (Undo) while the page was open.
+                        int pending = await _billing.CountPendingPrescriptionsAsync(ClinicId, draft.AppointmentId);
+                        await ShowBillBlockedAsync(draft.AppointmentId, draft.PetName, Math.Max(1, pending));
+                        return;
+                    }
                     if (!result.Ok) { page.ShowResult(result); return; }
                     _toast.Show(result.Message);
                     await OpenDetailsAsync(billId);
@@ -593,6 +609,21 @@ public sealed class BillingController
     }
 
     // Dialogs -------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>"Can't create the bill yet": Close, or the orange "Go to Prescriptions" (filtered to the visit).</summary>
+    private Task ShowBillBlockedAsync(int appointmentId, string petName, int pending)
+    {
+        _pendingConfirm = async _ =>
+        {
+            await CloseDialogAsync();
+            OpenPrescriptions?.Invoke(appointmentId);
+        };
+        return _host.Dialog.ShowConfirmAsync("Can’t create the bill yet",
+            petName + " has " + pending + (pending == 1 ? " prescription that isn’t" : " prescriptions that aren’t") +
+            " dispensed yet. Dispense them, or mark them as not dispensed, then try again.",
+            OpenPrescriptions == null ? "OK" : "Go to Prescriptions", danger: false, icon: "pill",
+            showCancel: OpenPrescriptions != null, cancelText: "Close");
+    }
 
     private Task ShowInfoAsync(string title, string message, string icon)
     {

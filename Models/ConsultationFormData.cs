@@ -1,7 +1,8 @@
 namespace VetCare.Models;
 
-/// <summary>A prescription row of the consultation form (raw text; the controller validates it).</summary>
-public sealed record PrescriptionRow(int PrescriptionId, int MedicineId, string Quantity, string Dosage, string Instructions, bool IsDispensed)
+/// <summary>A prescription row of the consultation form (raw text; the controller validates it).
+/// <paramref name="IsSettled"/>: already dispensed or marked not dispensed, so it can't be changed.</summary>
+public sealed record PrescriptionRow(int PrescriptionId, int MedicineId, string Quantity, string Dosage, string Instructions, bool IsSettled)
 {
     public bool IsEmpty => MedicineId == 0 && string.IsNullOrWhiteSpace(Quantity) && string.IsNullOrWhiteSpace(Dosage) && string.IsNullOrWhiteSpace(Instructions);
 }

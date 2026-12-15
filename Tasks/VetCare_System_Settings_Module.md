@@ -286,3 +286,28 @@ A new **Tax** category (icon: percent) in System settings and in the Administrat
 - In Clinic settings, the Administrator also enters the clinic's **Tax ID number (TIN)** at the top of the Tax category (saved in `Clinic.TIN`, optional, 9–15 digits with dashes). The Super Admin sets it in Clinic management → Edit clinic.
 - Changing the mode or rate asks first: "Change tax settings? This will apply to new bills only. Existing bills won't change." (Administrator and Super Admin).
 - Every change, including the TIN, is saved in the Audit trail (Module = Settings).
+
+---
+
+## 10. Follow-ups category (added by `VetCare_CRM_Features.md`)
+
+A **Follow-ups** category (icon: phone-call). All four settings can be overridden by a clinic.
+
+| Setting | Key | Default | Allowed values |
+|---|---|---|---|
+| Missed appointment follow-up window | `Crm.MissedWindowDays` | 14 days | 7–30 |
+| Unpaid bill follow-up after | `Crm.UnpaidAfterDays` | 7 days | 1–60 |
+| "Not seen" after | `Crm.InactiveMonths` | 12 months | 6–36 |
+| Hide a contacted row for | `Crm.SnoozeDays` | 3 days | 1–14 |
+
+---
+
+## 11. Pharmacy category (added by `VetCare_Prescription_Dispensing_Alerts.md`)
+
+A **Pharmacy** category (icon: pill). Seeded by `Database/018_dispensing_alerts.sql` (DataType Number, clinics can override).
+
+| Setting | Key | Default | Allowed values | Clinic can override |
+|---|---|---|---|---|
+| Warn if a prescription waits longer than | `Pharmacy.DispenseWarnMinutes` | 15 minutes | 5–120 | Yes |
+
+Used by the Prescriptions page: the **Waiting** time turns amber (with a clock icon) past this many minutes, and the staff bell shows the wait in amber.

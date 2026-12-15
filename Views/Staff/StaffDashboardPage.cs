@@ -22,9 +22,15 @@ public sealed class StaffDashboardPage : DashboardPageBase
             DashboardKit.StatCard("log-in", "PaleBlue", "Navy", d.ToCheckIn.ToString(), "To check in",
                 d.GuestsToRegister > 0 ? d.GuestsToRegister + (d.GuestsToRegister == 1 ? " guest" : " guests") + " to register" : null,
                 onTap: () => a.OpenModule(MenuCatalog.Appointments, null, null)),
-            DashboardKit.StatCard("pill", "WarningBox", "ConsultText", d.ToDispense.ToString(), "Prescriptions to dispense", onTap: () => a.OpenModule(MenuCatalog.Prescriptions, null, null)),
+            // Dispensing alerts: amber (with the bold amber line) while something is waiting; plain when it's 0.
+            d.ToDispense > 0
+                ? DashboardKit.StatCard("pill", "WarningSoft", "ConsultText", d.ToDispense.ToString(), "Prescriptions to dispense", "Waiting at the pharmacy →", "ConsultText",
+                    onTap: () => a.OpenModule(MenuCatalog.Prescriptions, null, null), alert: true)
+                : DashboardKit.StatCard("pill", "LightGray", "BodyText", "0", "Prescriptions to dispense", onTap: () => a.OpenModule(MenuCatalog.Prescriptions, null, null)),
             DashboardKit.StatCard("receipt", "OrangeSoft", "Orange", d.ReadyToBill.ToString(), "Ready to bill", onTap: () => a.OpenModule(MenuCatalog.Billing, null, null)),
-            DashboardKit.StatCard("wallet", "Mint", "CompletedText", CurrencyHelper.Peso(d.CollectedToday), "Collected today", onTap: () => a.OpenModule(MenuCatalog.Billing, null, "tab:payments"))
+            DashboardKit.StatCard("wallet", "Mint", "CompletedText", CurrencyHelper.Peso(d.CollectedToday), "Collected today", onTap: () => a.OpenModule(MenuCatalog.Billing, null, "tab:payments")),
+            DashboardKit.StatCard("phone-call", "CyanSoft", "Navy", d.FollowUpsToday.ToString(), "Follow-ups today", "Open Follow-ups →", "Orange",
+                onTap: () => a.OpenModule(MenuCatalog.FollowUps, null, null))
         };
 
         // Today's queue --------------------------------------------------------------------------------------
@@ -45,7 +51,9 @@ public sealed class StaffDashboardPage : DashboardPageBase
         var billing = DashboardKit.ListCard("receipt", "Ready to bill / Unpaid",
             d.BillingTasks.Select(t => (View)DashboardKit.Row(
                 DashboardKit.TwoLines(t.OwnerName, t.PetName + (t.NeedsBill ? " · not billed yet" : " · Balance " + CurrencyHelper.Peso(t.Balance))),
-                t.NeedsBill
+                t.NeedsBill && t.ToDispense > 0
+                    ? DashboardKit.SmallButton("Dispense first", "pill", false, () => a.DispenseVisit(t.AppointmentId.Value))
+                    : t.NeedsBill
                     ? DashboardKit.SmallButton("Create bill", "receipt", true, () => a.CreateBill(t.AppointmentId.Value))
                     : DashboardKit.SmallButton("Receive payment", "wallet", false, () => a.ReceivePayment(t.BillId.Value)))).ToList(),
             "Everything is billed and paid.", () => a.OpenModule(MenuCatalog.Billing, null, null), "receipt");
@@ -70,7 +78,7 @@ public sealed class StaffDashboardPage : DashboardPageBase
                 new QuickAction("Add owner", "user-plus", () => a.OpenModule(MenuCatalog.Owners, null, "add")),
                 new QuickAction("Receive payment", "wallet", () => a.OpenModule(MenuCatalog.Billing, null, "tab:bills"))
             }),
-            DashboardKit.StatGrid(cards, 5),
+            DashboardKit.StatGrid(cards, 6),
             DashboardKit.Columns(900, new[] { 3.0, 2.0 }, queue, right),
             DashboardKit.Columns(820, new[] { 1.0, 1.0 }, followUps, stock));
     }
@@ -84,6 +92,8 @@ public sealed class StaffDashboardPage : DashboardPageBase
             action = x.IsGuest
                 ? Outline("Register & check in", "user-plus", "Orange", () => a.OpenAppointment(x))
                 : DashboardKit.SmallButton("Check in", "log-in", false, () => a.OpenAppointment(x));
+        else if (x.Status == AppointmentStatuses.Completed && q.BillId == null && q.ToDispense > 0)
+            action = DashboardKit.SmallButton("Dispense first", "pill", false, () => a.DispenseVisit(x.AppointmentId));   // navy outline
         else if (x.Status == AppointmentStatuses.Completed && q.BillId == null)
             action = DashboardKit.SmallButton("Create bill", "receipt", true, () => a.CreateBill(x.AppointmentId));
         else if (q.BillId is int billId && q.BillStatus is BillStatuses.Unpaid or BillStatuses.Partial)

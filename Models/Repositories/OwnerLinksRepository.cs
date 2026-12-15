@@ -143,6 +143,65 @@ ORDER BY a.AppointmentDate DESC, a.AppointmentTime DESC;";
         return list;
     }
 
+    /// <summary>
+    /// CRM features: the Owner history summary (visits, totals, balance, no-shows, next appointment).
+    /// Voided bills are not counted (rule 9); no-shows only exist for registered owners' pets.
+    /// </summary>
+    public async Task<Entities.OwnerHistory> GetHistoryAsync(int clinicId, int ownerId, DateTime clientSince)
+    {
+        const string sql = @"
+SELECT
+ (SELECT COUNT(*) FROM Pet p WHERE p.OwnerID = @O AND p.IsDeleted = 0),
+ (SELECT COUNT(*) FROM Appointment a JOIN Pet p ON p.PetID = a.PetID WHERE p.OwnerID = @O AND a.ClinicID = @C AND a.IsDeleted = 0 AND a.Status = 'Completed'),
+ (SELECT MAX(a.AppointmentDate) FROM Appointment a JOIN Pet p ON p.PetID = a.PetID WHERE p.OwnerID = @O AND a.ClinicID = @C AND a.IsDeleted = 0 AND a.Status = 'Completed'),
+ (SELECT MIN(CAST(a.AppointmentDate AS datetime) + CAST(a.AppointmentTime AS datetime)) FROM Appointment a JOIN Pet p ON p.PetID = a.PetID
+   WHERE p.OwnerID = @O AND a.ClinicID = @C AND a.IsDeleted = 0 AND a.Status IN ('Scheduled', 'Checked In', 'In Consultation') AND a.AppointmentDate >= @Today),
+ (SELECT ISNULL(SUM(b.TotalAmount), 0) FROM Bill b WHERE b.OwnerID = @O AND b.ClinicID = @C AND b.IsDeleted = 0 AND b.Status <> 'Void'),
+ (SELECT ISNULL(SUM(pm.AmountPaid), 0) FROM Payment pm JOIN Bill b ON b.BillID = pm.BillID
+   WHERE b.OwnerID = @O AND b.ClinicID = @C AND b.IsDeleted = 0 AND b.Status <> 'Void' AND pm.IsDeleted = 0),
+ (SELECT COUNT(*) FROM Appointment a JOIN Pet p ON p.PetID = a.PetID WHERE p.OwnerID = @O AND a.ClinicID = @C AND a.IsDeleted = 0 AND a.Status = 'No-show');";
+        await using var connection = await Database.OpenAsync();
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@C", clinicId);
+        command.Parameters.AddWithValue("@O", ownerId);
+        command.Parameters.Add(new SqlParameter("@Today", SqlDbType.Date) { Value = DateTime.Today });
+        await using var r = await command.ExecuteReaderAsync();
+        await r.ReadAsync();
+        return new Entities.OwnerHistory
+        {
+            ClientSince = clientSince,
+            Pets = r.GetInt32(0),
+            TotalVisits = r.GetInt32(1),
+            LastVisit = r.IsDBNull(2) ? null : r.GetDateTime(2),
+            NextAppointment = r.IsDBNull(3) ? null : r.GetDateTime(3),
+            TotalBilled = r.GetDecimal(4),
+            TotalPaid = r.GetDecimal(5),
+            NoShows = r.GetInt32(6)
+        };
+    }
+
+    /// <summary>CRM features: the owner's completed visits, newest first (Visit timeline).</summary>
+    public async Task<IReadOnlyList<Entities.OwnerVisit>> GetVisitTimelineAsync(int clinicId, int ownerId)
+    {
+        const string sql = @"
+SELECT a.AppointmentDate, a.AppointmentTime, p.PetName, p.Species, a.Reason, v.FirstName, v.LastName
+FROM Appointment a
+JOIN Pet p ON p.PetID = a.PetID
+JOIN [User] v ON v.UserID = a.VetID
+WHERE a.ClinicID = @C AND p.OwnerID = @O AND a.IsDeleted = 0 AND a.Status = 'Completed'
+ORDER BY a.AppointmentDate DESC, a.AppointmentTime DESC;";
+        await using var connection = await Database.OpenAsync();
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@C", clinicId);
+        command.Parameters.AddWithValue("@O", ownerId);
+        var list = new List<Entities.OwnerVisit>();
+        await using var r = await command.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new Entities.OwnerVisit(r.GetDateTime(0) + r.GetTimeSpan(1), r.GetString(2), r.GetString(3), r.GetString(4),
+                "Dr. " + Helpers.PersonName.Join(r.GetString(5), r.GetString(6))));
+        return list;
+    }
+
     /// <summary>The owner's bills, newest first.</summary>
     public async Task<IReadOnlyList<OwnerBill>> GetBillsAsync(int clinicId, int ownerId) =>
         (await new BillingRepository().GetOwnerBillsAsync(clinicId, ownerId))

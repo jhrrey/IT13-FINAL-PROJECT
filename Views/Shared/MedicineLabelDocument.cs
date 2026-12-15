@@ -44,7 +44,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #000; }
             html.Append(@"<div class=""med"">").Append(E(p.MedicineName)).Append(@" <span class=""qty"">× ").Append(E(p.QuantityText)).Append("</span></div>");
             if (!string.IsNullOrWhiteSpace(p.Dosage)) html.Append(@"<div class=""dose"">").Append(E(p.Dosage)).Append("</div>");
             html.Append(@"<div class=""instr"">").Append(E(p.Instructions ?? string.Empty)).Append("</div>");
-            html.Append(@"<div class=""foot""><span>").Append(E((p.DispensedAt ?? date).ToString("MMM dd, yyyy"))).Append(" · ").Append(E(p.VetDisplay))
+            html.Append(@"<div class=""foot""><span>").Append(E((p.ResolvedAt ?? date).ToString("MMM dd, yyyy"))).Append(" · ").Append(E(p.VetDisplay))
                 .Append("</span><b>For animal use only</b></div></div>");
         }
         html.Append("</body></html>");

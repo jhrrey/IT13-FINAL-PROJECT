@@ -49,7 +49,10 @@ The Pharmacy module manages the clinic's medicines from the moment they arrive u
 | Quantity | INT | How many units to give |
 | Dosage | VARCHAR(100) | e.g., "1 tablet" |
 | Instructions | VARCHAR(255) | e.g., "Twice a day for 7 days" |
-| IsDispensed | BIT | 0 = waiting, 1 = given to the owner |
+| DispenseStatus | VARCHAR(15) | **Pending** (waiting, the default), **Dispensed** (given to the owner) or **NotDispensed** (settled without giving it). Replaces the old `IsDispensed` (migration 018: 1 → Dispensed, 0 → Pending) |
+| NotDispensedReason | VARCHAR(100), nullable | Required for NotDispensed: Owner declined, Bought elsewhere, Out of stock, Vet cancelled, or "Other: short note" |
+| ResolvedBy | INT (FK User), nullable | Who dispensed it or marked it not dispensed (replaces `DispensedBy`) |
+| ResolvedAt | DATETIME, nullable | When (replaces `DispensedAt`) |
 | Sync fields | — | Handled automatically |
 
 ### InventoryTransaction table
@@ -105,17 +108,29 @@ The Pharmacy module manages the clinic's medicines from the moment they arrive u
 - Medicine info, current stock, status, and the full transaction history of that medicine.
 
 ### F. Prescriptions page (2 tabs)
-- **Tab 1 – To dispense (default):** prescriptions that are waiting.
-  - Columns: Date, Pet, Owner, Vet, Medicine, Qty, Dosage, Instructions, Stock available, Action.
-  - Action: **Dispense**. It's disabled with an "Not enough stock" note if the stock is too low.
-- **Tab 2 – Dispensed:** history of prescriptions already given, with the dispensed date and who gave it.
+- **Tab 1 – To dispense (default):** Pending prescriptions of completed visits, grouped per visit.
+  - Group header: pet (+ "View record"), then owner · vet · date; **Dispense all** and **Mark all as not dispensed** when the visit has more than one.
+  - Columns: Medicine, Qty, Dosage, Instructions, Stock available, **Waiting**, Action.
+  - **Waiting** = now − the time the visit was completed (database clock), e.g. "18 min", "2 h 5 min". Past `Pharmacy.DispenseWarnMinutes` (default 15) it turns **amber bold with a clock icon**.
+  - Action: **Dispense** (disabled with "Not enough stock" / "Medicine expired" when it can't be dispensed) and **⋮ → Mark as not dispensed** (also for rows that can't be dispensed).
+  - From Billing's "Dispense first", the bell or the popup, the tab shows **one visit only** ("Showing Luna (Pedro Reyes) only. **Show all**").
+- **Tab 2 – History:** dispensed and not-dispensed prescriptions, newest first.
+  - Status filter on the tab line: All statuses, Dispensed, Not dispensed.
+  - Columns: Date, Pet, Owner, Medicine, Qty, Status (Dispensed = mint; Not dispensed = light gray with the reason in small gray text), By, and **Reprint label** (dispensed) or **Undo** (not dispensed, only while the visit has no bill).
 - Toolbar: search (pet, owner, medicine), date range, vet filter.
+- A **red count** on the "Prescriptions" sidebar item shows the Pending prescriptions of completed visits (checked every 60 seconds).
 
 ### G. Dispense dialog
 - Shows the pet, owner, medicine, quantity, dosage, and instructions.
 - Stock before and after: "Stock: 24 → 10".
 - A checkbox to **print a medicine label** for the bottle or pack.
 - Buttons: Cancel, **Dispense**.
+
+### G2. Mark as not dispensed dialog (460px)
+- Gray info block: pet · owner and the medicine(s) with quantities.
+- **Reason*** dropdown: Owner declined, Bought elsewhere, Out of stock, Vet cancelled, Other. "Other" shows a **Short note** input (100 characters, required).
+- Note: "This medicine won't be billed and the stock won't change."
+- Buttons: Cancel, orange **Mark as not dispensed** ("Mark 2 as not dispensed" for a whole visit).
 
 ### H. Medicine label (print)
 - A small sticker-size label with the clinic name, pet name, owner name, medicine, dosage, instructions, date, and vet name.
@@ -129,17 +144,20 @@ The Pharmacy module manages the clinic's medicines from the moment they arrive u
 3. **Medicine name, category, unit, and unit price are required.** The same name and unit can't be added twice in one clinic.
 4. Unit price must be 0 or more, and the reorder level must be 0 or more.
 5. **Stock is never edited directly.** Every change is saved as an **InventoryTransaction**, so there's always a record of who changed it, when, and why.
-6. **Dispensing** is only allowed if the prescription isn't dispensed yet, there's **enough stock**, and the medicine **isn't expired**.
+6. **Dispensing** is only allowed if the prescription is still **Pending**, there's **enough stock**, the medicine **isn't expired**, and the visit's bill **isn't Paid or Void**.
 7. Dispensing is saved in **one SQL transaction**:
-   - `Prescription.IsDispensed = 1`
+   - `Prescription.DispenseStatus = 'Dispensed'`, with `ResolvedBy` / `ResolvedAt`
    - The quantity is subtracted from `Medicine.StockQuantity`
    - A "Dispensed" InventoryTransaction is added
    - The medicine is added to the visit's **bill** as a BillItem (the item type is *Medicine*)
-8. **Vaccines** (the category *Vaccine*) are subtracted automatically when the vet records a vaccination, as a "Vaccine Used" transaction. They aren't dispensed here.
+8. **Vaccines** (the category *Vaccine*) are subtracted **only when the vet completes the visit** ("Save & complete visit"), never when a vaccine is added to the consultation form or the draft is saved. For each vaccine given, the stock goes down by 1 and a **"Vaccine Used"** transaction (quantity −1) is saved with the **Vaccination ID** (also in the remarks, e.g. "Vaccination #12"). Only one "Vaccine Used" transaction can exist per Vaccination, so a repeated completion or sync never deducts twice. If a vaccine is out of stock or expired at that moment, the visit is not completed and nothing is deducted. The audit trail records each deduction (Pharmacy, Adjust, Info). Mistakes after completion are corrected with **Adjust stock**. Vaccines aren't dispensed here.
 9. An **adjustment needs a reason**, and it can't make the stock go below 0.
 10. **Expired** medicines can't be dispensed or used. They should be removed with an "Expired" adjustment.
 11. Low-stock, out-of-stock, and expiring items are shown with **warning badges** and counted on the summary cards.
 12. Medicines are **archived, not deleted**, and only when their stock is 0, so old prescriptions and bills stay complete.
+13. **Not dispensed** (Tasks/VetCare_Prescription_Dispensing_Alerts.md): only Cashier/Staff, only Pending prescriptions of **completed** visits of their clinic, and a **reason is required**. It changes **no stock** and is **never billed**. It's audited as **Important**.
+14. **Undo** (Not dispensed → Pending) is only allowed while the visit has **no bill**; after the bill is created the prescription is locked.
+15. A visit's bill **can't be created while any prescription is Pending** (BillingController / BillingRepository, checked under lock).
 
 > **Optional ERD additions:**
 > - **MedicineBatch** table (MedicineID, BatchNo, Quantity, ExpiryDate) if you want to track a separate expiry date for each delivery.
@@ -168,7 +186,8 @@ The Pharmacy module manages the clinic's medicines from the moment they arrive u
 | Model (used) | `BillingRepository.cs` (adds the BillItem when dispensing) |
 | Controller | `Controllers/PharmacyController.cs` |
 | View | `Views/Staff/InventoryPage.xaml` (Medicines & stock) |
-| View | `Views/Staff/PrescriptionsPage.xaml` (To dispense / Dispensed) |
+| View | `Views/Staff/PrescriptionsPage.xaml` (To dispense / History) |
+| View | `Views/Shared/MarkNotDispensedDialog.cs` (reason dialog) |
 | View | `Views/Shared/MedicineFormView.xaml` (add/edit medicine) |
 | View | `Views/Shared/StockInView.xaml`, `AdjustStockView.xaml` |
 | View | `Views/Shared/DispenseDialog.xaml`, `MedicineLabelPrint.xaml` |
@@ -184,11 +203,13 @@ The Pharmacy module manages the clinic's medicines from the moment they arrive u
 - `AdjustStock(medicineId, type, quantity, reason)`
 - `ArchiveMedicine(medicineId)`
 - `GetStockHistory(medicineId, type, dateFrom, dateTo)`
-- `GetPrescriptionsToDispense(search, vetId, dateFrom, dateTo)`
-- `GetDispensedPrescriptions(search, dateFrom, dateTo)`
+- `GetPrescriptionsToDispense(search, vetId, dateFrom, dateTo, appointmentId)`
+- `GetPrescriptionHistory(search, vetId, dateFrom, dateTo, status)` (Dispensed / Not dispensed / both)
 - `AddPrescription(prescription)` (called by MedicalRecordController)
 - `Dispense(prescriptionId, printLabel)`
-- `UseVaccine(medicineId, vaccinationId)` (called by VaccinationController)
+- `MarkNotDispensed(prescriptions, reason, note)`, `UndoNotDispensed(prescription)`
+- `GetPendingCount()` (sidebar badge), `GetPendingByVisit()` (bell and popup)
+- Vaccine stock is taken inside the visit-completion transaction (`MedicalRecordRepository.SaveConsultationAsync` → `VisitCharges.GiveVaccineAsync(medicineId, vaccinationId)`), not by a separate call from the Vaccination module.
 
 ---
 
@@ -290,17 +311,21 @@ SUMMARY CARDS (3 in a row)
 - "Waiting for stock" (package-x icon, light-red circle, red icon)
 
 TABS
-- "To dispense" (active, with an orange count pill) and "Dispensed".
+- "To dispense" (active, with an orange count pill) and "History" (with an "All statuses / Dispensed / Not dispensed" dropdown on the right of the tab line).
 - Toolbar: search ("Search pet, owner, or medicine"), date range, "All vets" dropdown.
 
 TAB 1 – TO DISPENSE
-- Table columns: Date (from the consultation), Pet (species icon + name), Owner, Vet, Medicine (name + unit), Qty, Dosage, Instructions (gray, cut off with "…"), Stock (e.g. "24 available" in green, or "5 available" in red when less than the quantity), Action.
-- Action: orange small button "Dispense" (package-check icon). If the stock is too low, show a disabled gray button with a red note "Not enough stock".
-- Rows from the same visit are grouped with a light gray group header: "Luna · Pedro Reyes · Dr. Grace Lim · Nov 16, 2026" and a button "Dispense all" on the right.
+- Table columns: Date (from the consultation), Pet (species icon + name), Owner, Vet, Medicine (name + unit), Qty, Dosage, Instructions (gray, cut off with "…"), Stock (e.g. "24 available" in green, or "5 available" in red when less than the quantity), Waiting ("18 min"; amber bold with a clock icon past the warning time), Action.
+- Action: orange small button "Dispense" (package-check icon) and a ⋮ menu with "Mark as not dispensed". If the stock is too low, show a disabled gray button with a red note "Not enough stock".
+- Rows from the same visit are grouped with a light gray group header: "Luna · Pedro Reyes · Dr. Grace Lim · Nov 16, 2026" and "Dispense all" + a "Mark all as not dispensed" link on the right.
 - Empty state: package-check icon in a mint circle, "All prescriptions dispensed", subtext "New prescriptions appear here after a consultation."
 
-TAB 2 – DISPENSED
-- Table columns: Dispensed date, Pet, Owner, Medicine, Qty, Dispensed by, Sync badge, and a "Reprint label" link.
+TAB 2 – HISTORY
+- Table columns: Date, Pet, Owner, Medicine, Qty, Status pill (Dispensed = mint, Not dispensed = light gray with the reason in small gray text), By, Sync badge, and a "Reprint label" link (dispensed) or "Undo" link (not dispensed, only while the visit has no bill).
+
+MARK AS NOT DISPENSED DIALOG (centered, 460px)
+- Gray info block with the pet, owner and medicine. "Reason*" dropdown (Owner declined, Bought elsewhere, Out of stock, Vet cancelled, Other); "Other" shows a "Short note" input (100 characters).
+- Note: "This medicine won't be billed and the stock won't change." Buttons: "Cancel", orange "Mark as not dispensed".
 
 DISPENSE DIALOG (centered modal, 480px, white, 12px radius)
 - Title: "Dispense medicine"

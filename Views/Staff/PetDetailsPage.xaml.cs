@@ -324,7 +324,7 @@ public partial class PetDetailsPage : ContentView
     {
         if (_profile.Prescriptions.Count == 0) return Empty("pill", "No prescriptions yet", "Medicines");
 
-        var columns = new[] { new TableColumn("Date", 140), new TableColumn("Medicine", 220), new TableColumn("Dosage", 200), new TableColumn("Quantity", 110), new TableColumn("Dispensed", 130) };
+        var columns = new[] { new TableColumn("Date", 140), new TableColumn("Medicine", 220), new TableColumn("Dosage", 200), new TableColumn("Quantity", 110), new TableColumn("Status", 140) };
         var stack = new VerticalStackLayout { Children = { PageKit.HeaderRow(columns) } };
         foreach (var p in _profile.Prescriptions)
         {
@@ -333,7 +333,7 @@ public partial class PetDetailsPage : ContentView
             row.Add(PageKit.Cell(p.Medicine), 1, 0);
             row.Add(PageKit.Cell(p.Dosage), 2, 0);
             row.Add(PageKit.Cell(p.Quantity.ToString()), 3, 0);
-            row.Add(p.Dispensed ? Badges.Pill("Yes", "Navy", "Mint") : Badges.Pill("No", "Warning", "WarningSoft"), 4, 0);
+            row.Add(Badges.DispenseStatus(p.DispenseStatus, p.NotDispensedReason), 4, 0);
             stack.Children.Add(PageKit.WithBottomLine(row));
         }
         return Table(stack);

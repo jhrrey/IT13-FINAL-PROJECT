@@ -36,7 +36,7 @@ It helps to:
 | RoleName | VARCHAR(30) | Role at the time |
 | DeviceID | UNIQUEIDENTIFIER (FK → Device, nullable) | Which clinic computer was used |
 | Module | VARCHAR(40) | Login, Owner, Pet, Appointment, MedicalRecord, Vaccination, Pharmacy, Billing, User, Clinic, Settings, Sync |
-| Action | VARCHAR(30) | Create, Update, Archive, Restore, Void, Login, LoginFailed, Logout, Approve, Reject, Activate, Deactivate, Reset, Adjust, Print, Export |
+| Action | VARCHAR(30) | Create, Update, Archive, Restore, Void, Login, LoginFailed, Logout, Approve, Reject, Activate, Deactivate, Reset, Adjust, Print, Export, Dispense, NotDispensed, Undo |
 | EntityType | VARCHAR(40) | e.g., Bill, Pet, Medicine |
 | EntityID | UNIQUEIDENTIFIER (nullable) | The record that was affected |
 | EntityLabel | VARCHAR(150) | Readable name, e.g., "Bill VC-2026-0145" or "Bantay (Dog)" |
@@ -72,7 +72,7 @@ It helps to:
 | Appointments | Book, reschedule, cancel, check in, mark no-show, complete |
 | Medical Records | Create, edit (field names only), archive |
 | Vaccination | Add, edit, archive |
-| Pharmacy | Add or edit medicine, stock in, stock adjustment, dispense, archive |
+| Pharmacy | Add or edit medicine, stock in, stock adjustment, archive. Prescriptions: **Dispense** (Info), **Not dispensed** with the reason (Important), **Undo** of a not dispensed (Important) — added by `VetCare_Prescription_Dispensing_Alerts.md` |
 | Billing | Create bill, add or remove item, record payment, **void**, print receipt |
 | Settings | Any clinic or global setting change (old and new value) |
 | Clinic (Super Admin) | Approve, reject, activate, deactivate, edit clinic |

@@ -189,6 +189,16 @@ public static class Badges
         }
     };
 
+    /// <summary>Prescription dispense status: Dispensed mint, Not yet amber, Not dispensed light gray (reason in the tooltip).</summary>
+    public static View DispenseStatus(string status, string reason = null)
+    {
+        if (status == Models.Entities.DispenseStatuses.Dispensed) return Pill("Dispensed", "CompletedText", "Mint");
+        if (status != Models.Entities.DispenseStatuses.NotDispensed) return Pill("Not yet", "Warning", "WarningSoft");
+        var pill = Pill("Not dispensed", "BodyText", "LightGray");
+        ToolTipProperties.SetText(pill, string.IsNullOrEmpty(reason) ? "Not dispensed" : "Not dispensed: " + reason);
+        return pill;
+    }
+
     /// <summary>Clinic status: Active mint with a dot, Pending amber with a clock, Inactive gray with pause, Rejected red with an x.</summary>
     public static View ClinicStatus(string status)
     {
@@ -271,9 +281,10 @@ public static class Badges
     {
         var (bg, fg) = action switch
         {
-            AuditActions.Create or AuditActions.Approve or AuditActions.Activate => ("Mint", "Success"),
+            AuditActions.Create or AuditActions.Approve or AuditActions.Activate or AuditActions.Dispense => ("Mint", "Success"),
             AuditActions.Update or AuditActions.Adjust => ("PaleBlue", "Navy"),
-            AuditActions.Archive or AuditActions.Restore or AuditActions.Cleanup => ("NeutralSoft", "BodyText"),
+            AuditActions.Archive or AuditActions.Restore or AuditActions.Cleanup or AuditActions.Undo => ("NeutralSoft", "BodyText"),
+            AuditActions.NotDispensed => ("WarningSoft", "Warning"),
             AuditActions.Void or AuditActions.Deactivate or AuditActions.Reset or AuditActions.Reject or AuditActions.Locked => ("DangerSoft", "DangerHover"),
             AuditActions.LoginFailed => ("WarningSoft", "Warning"),
             AuditActions.Login or AuditActions.Logout => ("CyanSoft", "Navy"),

@@ -87,6 +87,12 @@ public partial class SidebarView : ContentView
         foreach (var item in _items) item.IsActive = item.Item.Key == itemKey;
     }
 
+    /// <summary>A red count on one item (e.g. Prescriptions: prescriptions to dispense); 0 hides it.</summary>
+    public void SetBadge(string itemKey, int count, string description = null)
+    {
+        foreach (var item in _items.Where(i => i.Item.Key == itemKey)) item.SetBadge(count, description);
+    }
+
     /// <summary>Shows the clinic name. The chevron and dropdown only appear when switching is allowed.</summary>
     public void ShowClinic(string clinicName, bool canSwitch)
     {

@@ -20,15 +20,9 @@ public partial class InventoryPage : ContentView
         (StockStatus.ExpiringSoon, "Expiring soon"), (StockStatus.Expired, "Expired")
     };
 
-    // The sync badge shows under the status only when the row isn't synced, so the table fits the normal window.
-    private static readonly TableColumn[] HistoryColumns =
-    {
-        new("Date & time", 120), new("Medicine", 175), new("Type", 120), new("Qty", 80), new("Done by", 135), new("Remarks", 230)
-    };
-
     private readonly List<(Label Label, BoxView Line)> _tabs = new();
     private IReadOnlyList<Medicine> _options = Array.Empty<Medicine>();
-    private TableColumn[] _columns;
+    private FlexColumn[] _columns;
     private IDispatcherTimer _searchTimer;
     private PagedResult<Medicine> _page;
     private PagedResult<StockLogEntry> _historyPage;
@@ -107,10 +101,11 @@ public partial class InventoryPage : ContentView
     {
         _canManage = canManage;
         AddButton.IsVisible = canManage;
-        _columns = new TableColumn[]
+        _columns = new FlexColumn[]
         {
-            new("Medicine", canManage ? 180 : 250), new("Category", 105), new("Price", 75), new("Stock", 90), new("Reorder", 72),
-            new("Expiry", 100), new("Status", 105), new("", canManage ? 135 : 65)
+            // Medicine and Category stay snug together; the spare width goes to the number / status columns.
+            new("Medicine", canManage ? 215 : 260), new("Category", 120), new("Price", 70, true), new("Stock", 85, true), new("Reorder", 62, true),
+            new("Expiry", 90), new("Status", 100), new("", canManage ? 155 : 70)
         };
     }
 
@@ -124,6 +119,7 @@ public partial class InventoryPage : ContentView
         if (selected != null) SelectHistoryMedicine(selected.Value);
         _silent = false;
     }
+
 
     /// <summary>"View history": the history tab filtered to one medicine.</summary>
     public void ShowHistoryOf(int medicineId)
@@ -183,38 +179,41 @@ public partial class InventoryPage : ContentView
             return;
         }
 
-        MedicinesState.IsVisible = false;
-        MedicinesScroll.IsVisible = true;
         PagerRow.IsVisible = true;
-        MedicinesStack.Children.Add(PageKit.HeaderRow(_columns));
+        // A FlexTable: Medicine and Category share the spare width; it scrolls sideways only on a very narrow window.
+        var table = new FlexTable(_columns);
         var today = DateTime.Today;
-        foreach (var m in page.Items) MedicinesStack.Children.Add(MedicineRow(m, today));
+        foreach (var m in page.Items) AddMedicineRow(table, m, today);
+        MedicinesScroll.IsVisible = false;
+        MedicinesState.Content = table;
+        MedicinesState.IsVisible = true;
         PagerLabel.Text = $"Showing {page.From}–{page.To} of {page.TotalCount} {(page.TotalCount == 1 ? "medicine" : "medicines")}";
         PrevButton.IsEnabled = page.HasPrevious;
         NextButton.IsEnabled = page.HasNext;
         Dispatcher.Dispatch(async () => await MedicinesScroll.ScrollToAsync(0, 0, false));
     }
 
-    private View MedicineRow(Medicine m, DateTime today)
+    private void AddMedicineRow(FlexTable table, Medicine m, DateTime today)
     {
-        var grid = PageKit.RowGrid(_columns, 68);
-        grid.Add(new HorizontalStackLayout
+        var grid = table.NewRow(68);
+        // A grid, so a long name is cut with "…" inside its column instead of running into Category.
+        var nameCell = new Grid
         {
-            Spacing = 12,
+            ColumnSpacing = 12,
+            Margin = new Thickness(0, 0, 12, 0),
+            ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star) }
+        };
+        nameCell.Add(PharmacyKit.MedicineTile(m.IsVaccine), 0, 0);
+        nameCell.Add(new VerticalStackLayout
+        {
+            VerticalOptions = LayoutOptions.Center,
             Children =
             {
-                PharmacyKit.MedicineTile(m.IsVaccine),
-                new VerticalStackLayout
-                {
-                    VerticalOptions = LayoutOptions.Center,
-                    Children =
-                    {
-                        new Label { Text = m.MedicineName, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = _columns[0].Width - 54, HorizontalOptions = LayoutOptions.Start },
-                        new Label { Text = m.PerUnitText, FontSize = 12.5, TextColor = ThemeResources.Color("Muted") }
-                    }
-                }
+                new Label { Text = m.MedicineName, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, HorizontalOptions = LayoutOptions.Fill },
+                new Label { Text = m.PerUnitText, FontSize = 12.5, TextColor = ThemeResources.Color("Muted") }
             }
-        }, 0, 0);
+        }, 1, 0);
+        grid.Add(nameCell, 0, 0);
         grid.Add(Badges.Pill(m.Category, "BodyText", "LightGray"), 1, 0);
         // Tax feature: a small "Tax" pill under the price of taxable items, only when the clinic charges tax.
         if (m.IsTaxable && TaxHelper.CurrentMode != TaxModes.None)
@@ -252,8 +251,7 @@ public partial class InventoryPage : ContentView
         actions.Children.Add(menu);
         grid.Add(actions, 7, 0);
 
-        AddRowTap(grid, _columns, () => DetailsRequested?.Invoke(this, m));
-        return PageKit.WithBottomLine(grid);
+        table.AddRow(grid, () => DetailsRequested?.Invoke(this, m));
     }
 
     // Stock history ------------------------------------------------------------------------------------
@@ -271,20 +269,25 @@ public partial class InventoryPage : ContentView
             return;
         }
 
-        HistoryState.IsVisible = false;
-        HistoryScroll.IsVisible = true;
+        // A FlexTable: Medicine, Done by and Remarks share the spare width, so names and remarks fit with a gap
+        // between columns; it scrolls sideways only when the window is really narrow. It sits in the state area
+        // because it has its own sideways scroll.
+        var table = new FlexTable(new("Date & time", 124), new("Medicine", 170, true), new("Type", 124), new("Qty", 96),
+            new("Done by", 140, true), new("Remarks", 190, true));
+        foreach (var e in page.Items) AddHistoryRow(table, e);
+        HistoryScroll.IsVisible = false;
+        HistoryState.Content = table;
+        HistoryState.IsVisible = true;
         HistoryPagerRow.IsVisible = true;
-        HistoryStack.Children.Add(PageKit.HeaderRow(HistoryColumns));
-        foreach (var e in page.Items) HistoryStack.Children.Add(HistoryRow(e));
         HistoryPagerLabel.Text = $"Showing {page.From}–{page.To} of {page.TotalCount} {(page.TotalCount == 1 ? "change" : "changes")}";
         HistoryPrevButton.IsEnabled = page.HasPrevious;
         HistoryNextButton.IsEnabled = page.HasNext;
         Dispatcher.Dispatch(async () => await HistoryScroll.ScrollToAsync(0, 0, false));
     }
 
-    private static View HistoryRow(StockLogEntry e)
+    private static void AddHistoryRow(FlexTable table, StockLogEntry e)
     {
-        var grid = PageKit.RowGrid(HistoryColumns, 60);
+        var grid = table.NewRow(60);
         var date = new VerticalStackLayout
         {
             Spacing = 1,
@@ -300,19 +303,26 @@ public partial class InventoryPage : ContentView
         grid.Add(new VerticalStackLayout
         {
             VerticalOptions = LayoutOptions.Center,
+            Margin = new Thickness(0, 0, 12, 0),
             Children =
             {
-                new Label { Text = e.MedicineName, FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 162, HorizontalOptions = LayoutOptions.Start },
+                new Label { Text = e.MedicineName, FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaxLines = 1 },
                 new Label { Text = e.Unit, FontSize = 12.5, TextColor = ThemeResources.Color("Muted") }
             }
         }, 1, 0);
         grid.Add(PharmacyKit.TransactionPill(e.TransactionType), 2, 0);
         grid.Add(PharmacyKit.SignedQuantity(e.Quantity, e.QuantityText), 3, 0);
-        grid.Add(PageKit.Cell(e.DoneBy), 4, 0);
+        var doneBy = PageKit.Cell(e.DoneBy);
+        doneBy.LineBreakMode = LineBreakMode.TailTruncation;
+        doneBy.Margin = new Thickness(0, 0, 12, 0);
+        grid.Add(doneBy, 4, 0);
         var remarks = PageKit.Cell(string.IsNullOrEmpty(e.Remarks) ? "—" : e.Remarks, muted: true);
+        remarks.LineBreakMode = LineBreakMode.TailTruncation;
+        remarks.MaxLines = 2;
+        remarks.Margin = new Thickness(0, 0, 12, 0);
         if (!string.IsNullOrEmpty(e.Remarks)) ToolTipProperties.SetText(remarks, e.Remarks);
         grid.Add(remarks, 5, 0);
-        return PageKit.WithBottomLine(grid);
+        table.AddRow(grid);
     }
 
     // Building blocks -------------------------------------------------------------------------------

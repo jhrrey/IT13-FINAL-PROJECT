@@ -174,12 +174,12 @@ public sealed class TopBarView : ContentView
 
     public void ShowBell(bool visible) => _bell.IsVisible = visible;
 
-    /// <summary>The red count of unread Critical events ("9+" past nine); hidden at 0.</summary>
-    public void SetBellCount(int count)
+    /// <summary>The red count ("9+" past nine); hidden at 0. Admins: unread Critical events; Staff: visits to dispense.</summary>
+    public void SetBellCount(int count, string what = "critical events")
     {
         _bellBadge.IsVisible = count > 0;
         _bellCount.Text = count > 9 ? "9+" : count.ToString();
-        SemanticProperties.SetDescription(_bell, count == 0 ? "Critical activity, nothing new" : count + " new critical events");
+        SemanticProperties.SetDescription(_bell, count == 0 ? "Notifications, nothing new" : count + " " + what);
     }
 
     public void ShowUser(UserSession session)

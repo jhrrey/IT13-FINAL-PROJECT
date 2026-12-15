@@ -2,22 +2,32 @@ using Microsoft.Data.SqlClient;
 
 namespace VetCare.Models.Repositories;
 
+internal enum VaccineUseResult { Ok, OutOfStock, Expired }
+
 /// <summary>
 /// Stock and billing for what a visit uses, run inside the caller's transaction:
 /// <list type="bullet">
-/// <item>giving a vaccine lowers <c>Medicine.StockQty</c> by 1 (only if in stock and not expired) and logs
-/// 'Vaccine Used'; taking one back (removed the same day) does the reverse;</item>
-/// <item>bills are created by the cashier (Billing module). If the visit already has an open bill (Unpaid or
-/// Partial), the vaccine or dispensed medicine is added to it right away (Billing rule 7); otherwise Billing
-/// picks it up when the bill is created.</item>
+/// <item>completing a visit lowers <c>Medicine.StockQty</c> by 1 per vaccine (only if in stock and not expired) and
+/// logs 'Vaccine Used' with the Vaccination ID;</item>
+/// <item>bills are created by the cashier (Billing module) from the completed Vaccination records. If the visit
+/// already has an open bill (Unpaid or Partial), a dispensed medicine is added to it right away (Billing rule 7).</item>
 /// </list>
 /// </summary>
 internal static class VisitCharges
 {
-    /// <summary>Uses one dose of the vaccine. Returns false (nothing changed) when it is out of stock or expired.</summary>
-    public static async Task<bool> GiveVaccineAsync(SqlConnection connection, SqlTransaction tx, int clinicId,
-        int appointmentId, int recordId, int medicineId, int doseNo, int userId)
+    /// <summary>
+    /// Uses one dose of the vaccine for a completed visit: stock −1 and a 'Vaccine Used' row that names the Vaccination.
+    /// Only one such row can exist per Vaccination (unique index), so a repeated call never lowers the stock twice.
+    /// </summary>
+    public static async Task<VaccineUseResult> GiveVaccineAsync(SqlConnection connection, SqlTransaction tx, int clinicId,
+        int recordId, int medicineId, int vaccinationId, int userId)
     {
+        await using (var c = new SqlCommand("SELECT COUNT(*) FROM InventoryTransaction WHERE VaccinationID = @V AND TransactionType = 'Vaccine Used';", connection, tx))
+        {
+            c.Parameters.AddWithValue("@V", vaccinationId);
+            if ((int)await c.ExecuteScalarAsync() > 0) return VaccineUseResult.Ok;   // already deducted
+        }
+
         // Vaccination rule 4 and pharmacy rule 10: at least 1 in stock and not expired — checked and lowered in one statement.
         await using (var c = new SqlCommand(@"
 UPDATE Medicine SET StockQty = StockQty - 1, UpdatedAt = GETDATE()
@@ -26,70 +36,28 @@ WHERE MedicineID = @M AND ClinicID = @C AND IsDeleted = 0 AND StockQty >= 1
         {
             c.Parameters.AddWithValue("@M", medicineId);
             c.Parameters.AddWithValue("@C", clinicId);
-            if (await c.ExecuteNonQueryAsync() == 0) return false;
-        }
-
-        // The stock log ("Vaccine Used", −1).
-        await using (var c = new SqlCommand(@"
-INSERT INTO InventoryTransaction (ClinicID, MedicineID, TransactionType, Quantity, RecordID, Notes, CreatedBy)
-VALUES (@C, @M, 'Vaccine Used', -1, @R, 'Vaccine given', @U);", connection, tx))
-        {
-            c.Parameters.AddWithValue("@C", clinicId);
-            c.Parameters.AddWithValue("@M", medicineId);
-            c.Parameters.AddWithValue("@R", recordId);
-            c.Parameters.AddWithValue("@U", userId);
-            await c.ExecuteNonQueryAsync();
-        }
-
-        // Billing rule 7: add it to the visit's open bill, if there is one.
-        int? billId = await OpenBillAsync(connection, tx, appointmentId);
-        if (billId != null)
-        {
-            await using (var c = new SqlCommand(@"
-INSERT INTO BillItem (BillID, MedicineID, ItemType, Description, Quantity, UnitPrice, Subtotal, IsTaxable)
-SELECT @B, MedicineID, 'Vaccine', LEFT(MedicineName + ' – Dose ' + CAST(@Dose AS varchar(5)), 100), 1, UnitPrice, UnitPrice, IsTaxable
-FROM Medicine WHERE MedicineID = @M;", connection, tx))
+            if (await c.ExecuteNonQueryAsync() == 0)
             {
-                c.Parameters.AddWithValue("@B", billId.Value);
-                c.Parameters.AddWithValue("@M", medicineId);
-                c.Parameters.AddWithValue("@Dose", doseNo);
-                await c.ExecuteNonQueryAsync();
+                await using var check = new SqlCommand("SELECT CASE WHEN ExpiryDate IS NOT NULL AND ExpiryDate < CAST(GETDATE() AS date) THEN 1 ELSE 0 END FROM Medicine WHERE MedicineID = @M;", connection, tx);
+                check.Parameters.AddWithValue("@M", medicineId);
+                return await check.ExecuteScalarAsync() is int expired && expired == 1 ? VaccineUseResult.Expired : VaccineUseResult.OutOfStock;
             }
-            await RecomputeAsync(connection, tx, billId.Value);
         }
-        return true;
-    }
 
-    /// <summary>Takes back one dose (removed or replaced the same day): stock +1, an 'Adjustment' row, and its open-bill item removed.</summary>
-    public static async Task ReturnVaccineAsync(SqlConnection connection, SqlTransaction tx, int clinicId,
-        int appointmentId, int recordId, int medicineId, int userId)
-    {
+        // The stock log ("Vaccine Used", −1) with the Vaccination ID.
         await using (var c = new SqlCommand(@"
-UPDATE Medicine SET StockQty = StockQty + 1, UpdatedAt = GETDATE() WHERE MedicineID = @M AND ClinicID = @C;
-INSERT INTO InventoryTransaction (ClinicID, MedicineID, TransactionType, Quantity, RecordID, Notes, CreatedBy)
-VALUES (@C, @M, 'Adjustment', 1, @R, 'Vaccination removed from record', @U);", connection, tx))
+INSERT INTO InventoryTransaction (ClinicID, MedicineID, TransactionType, Quantity, RecordID, VaccinationID, Notes, CreatedBy)
+VALUES (@C, @M, 'Vaccine Used', -1, @R, @V, @Notes, @U);", connection, tx))
         {
             c.Parameters.AddWithValue("@C", clinicId);
             c.Parameters.AddWithValue("@M", medicineId);
             c.Parameters.AddWithValue("@R", recordId);
+            c.Parameters.AddWithValue("@V", vaccinationId);
+            c.Parameters.AddWithValue("@Notes", "Vaccination #" + vaccinationId);
             c.Parameters.AddWithValue("@U", userId);
             await c.ExecuteNonQueryAsync();
         }
-
-        // Only an Unpaid bill's items change (Billing rule 12: paid bills are locked).
-        int? billId = await OpenBillAsync(connection, tx, appointmentId, unpaidOnly: true);
-        if (billId == null) return;
-
-        await using (var c = new SqlCommand(@"
-UPDATE BillItem SET IsDeleted = 1, UpdatedAt = SYSDATETIME()
-WHERE BillItemID = (SELECT TOP 1 BillItemID FROM BillItem
-                    WHERE BillID = @B AND MedicineID = @M AND ItemType = 'Vaccine' AND IsDeleted = 0 ORDER BY BillItemID DESC);", connection, tx))
-        {
-            c.Parameters.AddWithValue("@B", billId.Value);
-            c.Parameters.AddWithValue("@M", medicineId);
-            await c.ExecuteNonQueryAsync();
-        }
-        await RecomputeAsync(connection, tx, billId.Value);
+        return VaccineUseResult.Ok;
     }
 
     /// <summary>Adds a dispensed medicine to the visit's open bill (Billing rule 7). No open bill: nothing to do yet.</summary>

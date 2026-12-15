@@ -56,8 +56,8 @@
                 </Grid>
             </Border>
 
-            <!-- Stat chips -->
-            <FlexLayout x:Name="StatsRow" Wrap="Wrap" JustifyContent="Start" />
+            <!-- Owner history summary (CRM features) -->
+            <ContentView x:Name="SummaryHost" />
 
             <!-- Tabs -->
             <Grid HeightRequest="40">

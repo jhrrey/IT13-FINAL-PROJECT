@@ -80,7 +80,7 @@ This is the vet's main working screen, split into two sides:
 3. **Treatment** (required).
 4. **Notes** (optional).
 5. **Prescriptions:** add one or more rows with Medicine (shows current stock), Quantity, Dosage, and Instructions.
-6. **Vaccinations:** add one or more rows with Vaccine, Dose no., and Next due date (suggested automatically, e.g., +1 year).
+6. **Vaccinations:** add one or more rows with Vaccine (shows current stock, with an amber warning when low or out), Dose no., and Next due date (suggested automatically, e.g., +1 year). The rows are only part of the draft until the visit is completed.
 7. **Follow-up (optional):** pick a date to book a follow-up appointment.
 
 **Buttons:** Save draft, and **Save & complete visit**. The second one saves everything and marks the appointment **Completed**.
@@ -105,9 +105,9 @@ This is the vet's main working screen, split into two sides:
 6. Weight must be between 0.01 and 200 kg. Temperature must be between 30.0 and 45.0 °C, and a warning shows if it's outside the normal range for the species.
 7. Saving a weight **updates `Pet.Weight`** automatically.
 8. **Prescriptions:** the medicine must exist in the clinic's stock list and the quantity must be more than 0. A warning shows if the quantity is more than the current stock. The prescription can still be saved, but it can't be dispensed until stock is added.
-9. **Vaccinations:** the item must be a medicine with the category **Vaccine**, and the next due date must be after today.
-10. **Save & complete visit** saves the record, prescriptions, and vaccinations in **one SQL transaction**, then sets the appointment to **Completed**.
-11. A record can only be **edited by the vet who wrote it**, on the **same day**. After that it's locked, and corrections are added as a new note.
+9. **Vaccinations:** the item must be a medicine with the category **Vaccine**, and the next due date must be after today. While the visit is **In Consultation**, vaccine rows are saved only as part of the draft: no stock change, no inventory transaction, not billed, and not in the pet's vaccination history or the due/overdue lists. The vet can add, change or remove them freely. A draft can be saved with a vaccine that is low or out of stock, but the visit can't be completed until the stock is available.
+10. **Save & complete visit** does all of this in **one SQL transaction** (if any part fails, everything is undone): saves the record as final, creates the Vaccination records from the vaccine rows, lowers each vaccine's stock by 1 with a **"Vaccine Used"** inventory transaction (the Vaccination ID in the remarks, only once per Vaccination), and sets the appointment to **Completed**. The vaccine stock is checked again at that moment; if a vaccine is out of stock or expired, the visit isn't completed and nothing is saved or deducted.
+11. A record can only be **edited by the vet who wrote it**, on the **same day**. After that it's locked, and corrections are added as a new note. Once the visit is completed, the **vaccine rows are locked**: mistakes are corrected by the staff with **Adjust stock** and by adding a note to the record.
 12. Medical records are **never deleted**, because they are permanent health history.
 
 ---
@@ -230,7 +230,7 @@ COMPLETE CONFIRM DIALOG
 - Header card: pet avatar + name, "Dog · Aspin · Male · 2 yrs 3 mos", owner name, visit date and time, vet name, sync badge, and a small gray lock icon with "Locked" when it can no longer be edited.
 - Vital signs row: 2 stat chips "Weight 12.5 kg" and "Temperature 38.6 °C" (amber if outside the normal range).
 - Sections with headings (bold navy) and gray body text: Diagnosis, Treatment, Notes.
-- "Prescriptions" table: Medicine, Qty, Dosage, Instructions, Dispensed pill (Yes = mint, Not yet = amber).
+- "Prescriptions" table: Medicine, Qty, Dosage, Instructions, Status pill with 3 states: "Dispensed" (mint), "Not yet" (amber), "Not dispensed" (light gray, the reason in a tooltip). The same pill is used on the pet profile's Prescriptions tab. In the consultation form, dispensed and not-dispensed rows are locked (check / minus icon with a tooltip).
 - "Vaccinations" table: Vaccine, Dose no., Date given, Next due.
 - "Added notes" section (if any): small cards with date, vet name, and the note text.
 

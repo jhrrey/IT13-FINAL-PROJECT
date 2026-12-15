@@ -192,3 +192,12 @@ SAMPLE DATA (for preview)
 RESPONSIVE
 - Summary cards wrap to 2 per row on smaller widths, pet cards wrap to 1–2 per row, and the table scrolls sideways if needed.
 ```
+
+---
+
+## CRM features (added by `VetCare_CRM_Features.md`)
+
+- **Owner history summary card** at the top of Owner details: Client since, Pets, Total visits, Last visit, Next appointment, Total billed, Total paid, Outstanding balance and No-shows. Voided bills are not counted.
+- **Tabs:** Pets, **Visit timeline** (completed visits, newest first: date, pet, reason, vet), Appointments, Billing history and **Contact history** (date, reason, method, outcome, notes, staff; "Log contact" for Cashier/Staff).
+- **Veterinarians** can now open Owners **read only**. They see the summary without the money blocks, plus Pets, Visit timeline and Appointments. Billing history and Contact history are hidden.
+- An owner with an unpaid balance still can't be archived.

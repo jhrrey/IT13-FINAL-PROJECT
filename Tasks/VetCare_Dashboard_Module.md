@@ -110,13 +110,14 @@ The Dashboard is the **first page after login**. It shows each user what matters
 |---|---|
 | Appointments today | Appointment |
 | To check in (with guests to register) | Appointment (Scheduled, today) |
-| Prescriptions to dispense | Prescription (IsDispensed = 0) |
+| Prescriptions to dispense | Prescription (DispenseStatus = 'Pending', completed visits). The card turns **amber** with "Waiting at the pharmacy →" while it is above 0 |
 | Ready to bill | Appointment (Completed, no bill) |
 | Collected today (₱) | Payment |
 
 ### Today's queue (main panel)
 - A compact list of today's appointments in time order: time, pet, owner, vet, and status.
 - Each row has its **next action**: Check in, Register & check in (guests), Create bill, or Receive payment.
+- A completed visit with **Pending prescriptions** shows **Dispense first** (navy outline; opens Prescriptions for that visit) instead of Create bill. When all are settled it shows the orange **Create bill**. The "Ready to bill / Unpaid" list does the same.
 - Guest bookings show a **Guest** pill.
 
 ### Lists
@@ -270,7 +271,7 @@ QUICK ACTIONS: "My schedule" (calendar), "Medical records" (clipboard-plus), "Va
 STAT CARDS (5 in a row)
 - "Appointments today" — 11 (calendar-days icon, cyan circle)
 - "To check in" — 4 — small gray "2 guests to register" (log-in icon, pale-blue circle)
-- "Prescriptions to dispense" — 3 (pill icon, amber circle)
+- "Prescriptions to dispense" — 3 (pill icon, amber circle; the whole card is light amber with "Waiting at the pharmacy →" while above 0)
 - "Ready to bill" — 1 (receipt icon, light-orange circle, orange icon)
 - "Collected today" — ₱8,450.00 (wallet icon, mint circle)
 
@@ -280,6 +281,7 @@ MAIN ROW (2 cards, 60% / 40%)
 - "Today's queue" (left, taller): compact list in time order. Each row: time (bold navy), species icon + pet name (+ gray "Guest" pill for guest bookings), owner name in gray, vet name in gray, status pill, and one action button on the right:
   - Scheduled (registered) → navy outline "Check in"
   - Scheduled (guest) → orange outline "Register & check in"
+  - Completed without bill, prescriptions still pending → navy outline "Dispense first"
   - Completed without bill → orange "Create bill"
   - Bill unpaid/partial → navy outline "Receive payment"
   Rows: 9:00 Bantay – Checked In; 9:30 Luna – Checked In; 10:00 Max – Checked In; 10:30 Snow – Scheduled – "Check in"; 11:00 Bruno (Guest) – Pedro Garcia – Scheduled – "Register & check in"; 1:00 PM Rocky – Scheduled – "Check in"; 2:00 PM Whiskers (Guest) – Liza Tan – Scheduled – "Register & check in"; 8:30 Choco – Completed – Paid.
@@ -294,3 +296,9 @@ BOTTOM ROW (2 cards)
 RESPONSIVE
 - Stat cards wrap to 2–3 per row on smaller widths, two-column rows stack into one column, the next-patient card stacks its parts vertically, and charts keep their height but shrink in width.
 ```
+
+---
+
+## CRM features (added by `VetCare_CRM_Features.md`)
+
+- The **Cashier/Staff dashboard** gets a sixth card, **"Follow-ups today"** (phone-call icon). It shows the number of owners on the Follow-ups list not hidden by a recent contact, with the link "Open Follow-ups →".

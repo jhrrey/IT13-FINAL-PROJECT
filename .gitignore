@@ -482,3 +482,6 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Local settings: the database connection (may hold a password). Without it the app uses the local SQL Server Express default.
+appsettings.json

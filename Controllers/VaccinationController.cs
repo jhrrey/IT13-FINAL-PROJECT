@@ -14,13 +14,15 @@ namespace VetCare.Controllers;
 ///  1. only Veterinarians record or edit vaccinations; Staff and Admin view, Staff print and book follow-ups;
 ///  2. only the clinic's vaccinations (through the pet's owner);
 ///  3. a vaccination is recorded during a consultation, linked to its medical record (MedicalRecordController);
-///  4. the item is a Medicine of category Vaccine with at least 1 in stock;
-///  5. recording one lowers its stock by 1 and logs a Stock Out (VisitCharges, on "Save &amp; complete visit");
-///  6. it is added to the visit's bill as a Vaccine item (VisitCharges);
+///  4. the item is a Medicine of category Vaccine; a draft may hold one with no stock, but the visit can't be
+///     completed until it is in stock and not expired (checked again at completion);
+///  5. only when the visit is completed, each vaccine lowers its stock by 1 and logs a "Vaccine Used" transaction
+///     with the Vaccination ID, once only (VisitCharges, in the completion transaction);
+///  6. the bill gets the Vaccine items from the completed Vaccination records when the bill is created;
 ///  7. date given not in the future; next due date after the date given;
 ///  8. dose number suggested, 1 or higher;
 ///  9. default next due dates (Helpers/VaccineScheduleHelper);
-/// 10. only the vet who gave it edits it, on the same day;
+/// 10. only the vet who gave it edits it, on the same day, and only the dose no. and next due date (the vaccine is locked);
 /// 11. never deleted.
 /// </summary>
 public sealed class VaccinationController
@@ -106,11 +108,8 @@ public sealed class VaccinationController
         if (!current.IsEditableBy(_session.UserId, DateTime.Today))
             return OperationResult.Fail("Only the vet who gave this vaccine can edit it, on the same day.");
 
+        // The vaccine can't change after completion (its stock was taken then); only dose no. and next due date do.
         var errors = new Dictionary<string, string>();
-        var vaccines = await GetVaccineOptionsAsync();
-        var vaccine = vaccines.FirstOrDefault(v => v.MedicineId == medicineId);
-        if (vaccine == null) errors[VaccinationEditView.VaccineField] = "Pick a vaccine";
-        else if (medicineId != current.MedicineId && !vaccine.InStock) errors[VaccinationEditView.VaccineField] = "This vaccine is out of stock";
         if (!int.TryParse(doseText?.Trim(), out int dose) || dose < 1) errors[VaccinationEditView.DoseField] = "Enter a dose number of 1 or more";
         if (nextDue != null && nextDue.Value.Date <= current.DateGiven.Date)
             errors[VaccinationEditView.NextDueField] = "Next due date must be after the date given";
@@ -119,16 +118,15 @@ public sealed class VaccinationController
         var changed = new RecordVaccination
         {
             VaccinationId = current.VaccinationId,
-            MedicineId = medicineId,
-            VaccineName = vaccine.MedicineName,
+            MedicineId = current.MedicineId,
+            VaccineName = current.VaccineName,
             DoseNo = dose,
             NextDueDate = nextDue
         };
-        var (result, detail) = await _vaccinations.UpdateAsync(ClinicId, changed, _session.UserId);
+        var (result, _) = await _vaccinations.UpdateAsync(ClinicId, changed, _session.UserId);
         if (result == VaccinationSaveResult.Saved)
         {
             var (oldJson, newJson) = AuditLogger.Changes(
-                ("Vaccine", current.VaccineName, changed.VaccineName),
                 ("Dose no.", current.DoseNo, changed.DoseNo),
                 ("Next due", current.NextDueDate?.Date, changed.NextDueDate?.Date));
             if (oldJson != null)
@@ -139,7 +137,6 @@ public sealed class VaccinationController
         return result switch
         {
             VaccinationSaveResult.Saved => OperationResult.Success("Vaccination updated."),
-            VaccinationSaveResult.OutOfStock => OperationResult.Invalid(new Dictionary<string, string> { [VaccinationEditView.VaccineField] = detail + " is out of stock" }),
             _ => OperationResult.Fail("This vaccination can no longer be edited.")
         };
     }
@@ -231,11 +228,40 @@ public sealed class VaccinationController
         }
     }
 
+    /// <summary>Follow-ups (set by the workspace when the user may log contacts).</summary>
+    public FollowUpController FollowUps { get; set; }
+
+    /// <summary>The Log contact panel for a due vaccine (the same row as on the Follow-ups page).</summary>
+    private Task LogContactAsync(RecordVaccination v)
+    {
+        var today = DateTime.Today;
+        int days = ((v.NextDueDate ?? today).Date - today).Days;
+        var item = new FollowUpItem
+        {
+            Reason = ContactReasons.VaccineDue,
+            VaccinationId = v.VaccinationId,
+            VaccineName = v.VaccineName,
+            DueDate = v.NextDueDate,
+            PetId = v.PetId,
+            PetName = v.PetName,
+            Species = v.Species,
+            OwnerId = v.OwnerId,
+            OwnerName = v.OwnerName,
+            ContactNo = v.OwnerContactNo,
+            Urgent = days < 0,
+            Details = v.VaccineName + (days < 0 ? " · " : " due " + v.NextDueDate?.ToString("MMM dd", System.Globalization.CultureInfo.InvariantCulture) + " · "),
+            DetailsStrong = days < 0 ? -days + (days == -1 ? " day" : " days") + " overdue" : days == 0 ? "due today" : days + (days == 1 ? " day" : " days") + " left"
+        };
+        return FollowUps.OpenLogContactAsync(_host, item, async message => { if (message != null) await ShowInfoAsync("Contact logged", message, "phone"); });
+    }
+
     private IReadOnlyList<MenuEntry> MenuFor(RecordVaccination v, bool due)
     {
         var entries = new List<MenuEntry>();
         if (due)
         {
+            // CRM features: record the follow-up call or text (Cashier/Staff).
+            if (FollowUps?.CanLog == true) entries.Add(new MenuEntry("Log contact", "phone", () => _ = LogContactAsync(v)));
             if (OpenPet != null) entries.Add(new MenuEntry("View pet", "paw-print", () => OpenPet(v.PetId)));
         }
         else

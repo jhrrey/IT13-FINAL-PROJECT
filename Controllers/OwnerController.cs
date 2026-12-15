@@ -53,8 +53,25 @@ public sealed class OwnerController
 
     // Rules ---------------------------------------------------------------------------------
 
-    /// <summary>Who may open the module: Cashier/Staff and Administrators of a clinic.</summary>
-    public bool CanView => _session.ClinicId != null && (_session.RoleId == RoleIds.CashierStaff || _session.IsAdministrator);
+    /// <summary>Who may open the module: Cashier/Staff and Administrators; Veterinarians read only (CRM features).</summary>
+    public bool CanView => _session.ClinicId != null &&
+        (_session.RoleId == RoleIds.CashierStaff || _session.IsAdministrator || _session.RoleId == RoleIds.Veterinarian);
+
+    /// <summary>CRM rule 8: billed, paid and balance (and Billing history) for Cashier/Staff and the Administrator only.</summary>
+    public bool CanSeeMoney => _session.ClinicId != null && (_session.RoleId == RoleIds.CashierStaff || _session.IsAdministrator);
+
+    /// <summary>Logging contacts and the Contact history (set by the workspace; null for Veterinarians).</summary>
+    public FollowUpController FollowUps { get; set; }
+
+    /// <summary>CRM features: the Owner history summary (visits, totals, balance, no-shows, next appointment).</summary>
+    public async Task<OwnerHistory> GetOwnerHistoryAsync(int ownerId)
+    {
+        var owner = await GetOwnerByIdAsync(ownerId);
+        if (owner == null) return null;
+        var history = await _links.GetHistoryAsync(ClinicId, ownerId, owner.DateRegistered);
+        if (!CanSeeMoney) { history.TotalBilled = 0; history.TotalPaid = 0; }   // rule 8: never sent to a vet's screen
+        return history;
+    }
 
     /// <summary>Rule 1: only Cashier/Staff change owner records.</summary>
     public bool CanEdit => _session.ClinicId != null && _session.RoleId == RoleIds.CashierStaff;
@@ -233,11 +250,17 @@ public sealed class OwnerController
                 Stats = await GetOwnerSummaryAsync(ownerId),
                 Pets = await _links.GetPetsAsync(ClinicId, ownerId),
                 Appointments = await _links.GetAppointmentsAsync(ClinicId, ownerId),
-                Bills = await _links.GetBillsAsync(ClinicId, ownerId),
+                Bills = CanSeeMoney ? await _links.GetBillsAsync(ClinicId, ownerId) : Array.Empty<OwnerBill>(),
                 LinksAvailable = _links.BillsAvailable,
                 AppointmentsAvailable = _links.AppointmentsAvailable,
                 PetsAvailable = _links.PetsAvailable,
-                CanEdit = CanEdit
+                CanEdit = CanEdit,
+                History = await GetOwnerHistoryAsync(ownerId),
+                Visits = await _links.GetVisitTimelineAsync(ClinicId, ownerId),
+                Contacts = FollowUps?.CanView == true ? await FollowUps.GetContactHistoryAsync(ownerId) : Array.Empty<ContactLog>(),
+                ShowMoney = CanSeeMoney,
+                ShowContacts = FollowUps?.CanView == true,
+                CanLogContact = FollowUps?.CanLog == true
             };
 
             var page = new OwnerDetailsPage();
@@ -247,6 +270,7 @@ public sealed class OwnerController
             page.PetSelected += (s, petId) => OpenPet?.Invoke(petId);
             if (OpenBill != null) page.BillRequested += (s, billId) => OpenBill(billId);
             page.BookRequested += async (s, e) => await BookForOwnerAsync(owner);
+            page.LogContactRequested += async (s, e) => await LogContactAsync(owner);
             page.Show(profile);
 
             await _host.Panel.HideAsync();
@@ -349,6 +373,26 @@ public sealed class OwnerController
                     if (_host.CurrentPage is OwnerDetailsPage) await ShowProfileAsync(pet.OwnerId);
                     await ShowInfoAsync("Appointment booked", PetController.BookedMessage(a, pet.PetName), "calendar-days");
                 });
+        });
+    }
+
+    /// <summary>Contact history → "Log contact": a general contact with the owner (reason Other), then back to the tab.</summary>
+    private async Task LogContactAsync(Owner owner)
+    {
+        if (FollowUps?.CanLog != true) return;
+        var item = new FollowUpItem
+        {
+            Reason = ContactReasons.Other,
+            OwnerId = owner.OwnerId,
+            OwnerName = owner.FullName,
+            ContactNo = owner.ContactNo,
+            Details = "General contact with the owner",
+            DetailsStrong = string.Empty
+        };
+        await FollowUps.OpenLogContactAsync(_host, item, async _ =>
+        {
+            await ShowProfileAsync(owner.OwnerId);
+            if (_host.CurrentPage is OwnerDetailsPage page) page.OpenContactHistory();
         });
     }
 

@@ -48,6 +48,7 @@ public static class AuditModules
 {
     public const string Login = "Login";
     public const string Owner = "Owner";
+    public const string FollowUp = "FollowUp";
     public const string Pet = "Pet";
     public const string Appointment = "Appointment";
     public const string MedicalRecord = "MedicalRecord";
@@ -62,12 +63,13 @@ public static class AuditModules
     public const string Reports = "Reports";
     public const string Audit = "Audit";
 
-    public static readonly string[] ClinicModules = { Login, Owner, Pet, Appointment, MedicalRecord, Vaccination, Pharmacy, Billing, User, Settings, Sync, Reports, Audit };
+    public static readonly string[] ClinicModules = { Login, Owner, FollowUp, Pet, Appointment, MedicalRecord, Vaccination, Pharmacy, Billing, User, Settings, Sync, Reports, Audit };
     public static readonly string[] PlatformModules = { Login, Clinic, ClinicAdmin, Settings, Sync, Audit };
 
     public static string Label(string module) => module switch
     {
         MedicalRecord => "Medical record",
+        FollowUp => "Follow-up",
         ClinicAdmin => "Clinic admin",
         Audit => "Audit trail",
         _ => module
@@ -94,14 +96,18 @@ public static class AuditActions
     public const string Print = "Print";
     public const string Export = "Export";
     public const string Cleanup = "Cleanup";
+    public const string Dispense = "Dispense";
+    public const string NotDispensed = "NotDispensed";
+    public const string Undo = "Undo";
 
     public static readonly string[] All =
-        { Create, Update, Archive, Restore, Void, Login, LoginFailed, Locked, Logout, Approve, Reject, Activate, Deactivate, Reset, Adjust, Print, Export, Cleanup };
+        { Create, Update, Archive, Restore, Void, Login, LoginFailed, Locked, Logout, Approve, Reject, Activate, Deactivate, Reset, Adjust, Print, Export, Cleanup, Dispense, NotDispensed, Undo };
 
     public static string Label(string action) => action switch
     {
         LoginFailed => "Login failed",
         Locked => "Account locked",
+        NotDispensed => "Not dispensed",
         _ => action
     };
 }

@@ -17,6 +17,9 @@ public partial class WorkspacePage : ContentPage
     /// <summary>The menu opened from the profile chip.</summary>
     public ActionsMenuLayer AccountMenu => AccountMenuLayer;
 
+    /// <summary>"Luna (Pedro Reyes): 2 prescriptions to dispense" (Cashier/Staff).</summary>
+    public DispenseAlertToast DispenseToast => DispenseToastView;
+
     /// <summary>Replaces the module page under the top bar with <paramref name="page"/>.</summary>
     public void ShowModule(View page) => ContentHost.Content = page;
 }

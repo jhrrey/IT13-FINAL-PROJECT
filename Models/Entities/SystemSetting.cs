@@ -86,6 +86,11 @@ public static class SettingKeys
     public const string TaxLabel = "Tax.Label";
     public const string TaxRate = "Tax.Rate";
     public const string TaxConsultationTaxable = "Tax.ConsultationTaxable";
+    public const string CrmMissedWindowDays = "Crm.MissedWindowDays";
+    public const string CrmUnpaidAfterDays = "Crm.UnpaidAfterDays";
+    public const string CrmInactiveMonths = "Crm.InactiveMonths";
+    public const string CrmSnoozeDays = "Crm.SnoozeDays";
+    public const string DispenseWarnMinutes = "Pharmacy.DispenseWarnMinutes";
 }
 
 public static class SettingCatalog
@@ -100,6 +105,8 @@ public static class SettingCatalog
         ("ClinicDefaults", "Clinic defaults", "stethoscope", "Starting values for every clinic. Clinics can set their own."),
         ("Receipts", "Receipts & numbering", "receipt", "Bill numbers and the message on printed receipts."),
         ("Tax", "Tax", "percent", "Choose how this clinic charges tax on bills."),
+        ("Crm", "Follow-ups", "phone-call", "When owners show up on the Follow-ups list, and how long a contacted row stays hidden."),
+        ("Pharmacy", "Pharmacy", "pill", "When a prescription waiting at the pharmacy is flagged."),
         ("Retention", "Data retention", "archive", "How long VetCare keeps temporary data before clearing it.")
     };
 
@@ -142,6 +149,13 @@ public static class SettingCatalog
         new(SettingKeys.TaxLabel, "Tax name", "The name printed on bills and receipts, e.g. VAT.", "Tax", SettingKind.Text, "VAT", MaxLength: 10, ClinicOverride: true),
         new(SettingKeys.TaxRate, "Tax rate", "The percentage charged on taxable items.", "Tax", SettingKind.Percent, "12", 0, 30, "%", ClinicOverride: true),
         new(SettingKeys.TaxConsultationTaxable, "Consultation fee is taxable", "New bills start with tax on the consultation fee. The cashier can still change it per bill.", "Tax", SettingKind.Toggle, "true", ClinicOverride: true),
+
+        new(SettingKeys.CrmMissedWindowDays, "Missed appointment follow-up window", "No-shows stay on the Follow-ups list for this many days.", "Crm", SettingKind.Number, "14", 7, 30, "days", ClinicOverride: true),
+        new(SettingKeys.CrmUnpaidAfterDays, "Unpaid bill follow-up after", "Unpaid and partly paid bills show up once they are this old.", "Crm", SettingKind.Number, "7", 1, 60, "days", ClinicOverride: true),
+        new(SettingKeys.CrmInactiveMonths, "“Not seen” after", "Owners with no completed visit for this long show up as Not seen.", "Crm", SettingKind.Number, "12", 6, 36, "months", ClinicOverride: true),
+        new(SettingKeys.CrmSnoozeDays, "Hide a contacted row for", "After a contact is logged, the row is hidden for this many days.", "Crm", SettingKind.Number, "3", 1, 14, "days", ClinicOverride: true),
+
+        new(SettingKeys.DispenseWarnMinutes, "Warn if a prescription waits longer than", "The Waiting time on Prescriptions turns amber after this long.", "Pharmacy", SettingKind.Number, "15", 5, 120, "minutes", ClinicOverride: true),
 
         new(SettingKeys.GuestInfoDays, "Clear guest info of no-shows and cancellations after", "Guest names and numbers are removed after this many days.", "Retention", SettingKind.Number, "30", 7, 90, "days"),
         new(SettingKeys.RejectedSignupDays, "Remove rejected clinic sign-ups after", "Rejected sign-ups are cleared after this many days.", "Retention", SettingKind.Number, "30", 7, 90, "days"),

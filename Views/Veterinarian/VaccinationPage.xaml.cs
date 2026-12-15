@@ -17,18 +17,18 @@ public partial class VaccinationPage : ContentView
 {
     // Owner + contact no., vaccine + dose, and due date + days share a column each, so the
     // "Book" button stays visible at the normal window size.
-    private static readonly TableColumn[] DueColumns =
+    private static readonly FlexColumn[] DueColumns =
     {
-        new("Pet", 170), new("Owner · contact no.", 165), new("Vaccine · dose", 160),
-        new("Due", 130), new("Status", 110), new("", 115)
+        new("Pet", 185), new("Owner · contact no.", 175, true), new("Vaccine · dose", 150, true),
+        new("Due", 125, true), new("Status", 110, true), new("", 120)
     };
 
     // Vaccine + dose and next due + status share a column; the sync badge shows under the date
     // only when the record isn't synced, so the table fits the normal window size.
-    private static readonly TableColumn[] RecordColumns =
+    private static readonly FlexColumn[] RecordColumns =
     {
-        new("Date given", 115), new("Pet", 175), new("Owner", 145), new("Vaccine · dose", 170),
-        new("Given by", 155), new("Next due", 135), new("", 55)
+        new("Date given", 110), new("Pet", 175, true), new("Owner", 140, true), new("Vaccine · dose", 170, true),
+        new("Given by", 150, true), new("Next due", 125), new("", 55)
     };
 
     private static readonly (DueFilter Filter, string Text)[] Chips =
@@ -181,17 +181,15 @@ public partial class VaccinationPage : ContentView
             return;
         }
 
-        DueState.IsVisible = false;
-        DueScroll.IsVisible = true;
-        DueStack.Children.Add(PageKit.HeaderRow(DueColumns));
+        var table = new FlexTable(DueColumns);
         var today = DateTime.Today;
-        foreach (var v in due) DueStack.Children.Add(DueRow(v, today));
-        Dispatcher.Dispatch(async () => await DueScroll.ScrollToAsync(0, 0, false));
+        foreach (var v in due) AddDueRow(table, v, today);
+        ShowDueState(table);
     }
 
-    private View DueRow(RecordVaccination v, DateTime today)
+    private void AddDueRow(FlexTable table, RecordVaccination v, DateTime today)
     {
-        var grid = PageKit.RowGrid(DueColumns, 64);
+        var grid = table.NewRow(64);
         var status = VaccineScheduleHelper.StatusOf(v.NextDueDate, today);
         bool overdue = status == VaccineStatus.Overdue;
 
@@ -201,7 +199,7 @@ public partial class VaccinationPage : ContentView
             VerticalOptions = LayoutOptions.Center,
             Children =
             {
-                new Label { Text = v.OwnerName, FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 150, HorizontalOptions = LayoutOptions.Start },
+                new Label { Text = v.OwnerName, FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, HorizontalOptions = LayoutOptions.Start },
                 ContactCell(v.OwnerContactDisplay, v.OwnerContactNo)
             }
         }, 1, 0);
@@ -230,8 +228,7 @@ public partial class VaccinationPage : ContentView
         actions.Children.Add(menu);
         grid.Add(actions, 5, 0);
 
-        AddRowTap(grid, DueColumns, () => CardRequested?.Invoke(this, v));
-        return PageKit.WithBottomLine(grid);
+        table.AddRow(grid, () => CardRequested?.Invoke(this, v));
     }
 
     /// <summary>Small orange "Book" button with a calendar-plus icon.</summary>
@@ -324,21 +321,21 @@ public partial class VaccinationPage : ContentView
             return;
         }
 
-        RecordsState.IsVisible = false;
-        RecordsScroll.IsVisible = true;
-        PagerRow.IsVisible = true;
-        RecordsStack.Children.Add(PageKit.HeaderRow(RecordColumns));
+        var table = new FlexTable(RecordColumns);
         var today = DateTime.Today;
-        foreach (var v in page.Items) RecordsStack.Children.Add(RecordRow(v, today));
+        foreach (var v in page.Items) AddRecordRow(table, v, today);
+        RecordsScroll.IsVisible = false;
+        RecordsState.Content = table;
+        RecordsState.IsVisible = true;
+        PagerRow.IsVisible = true;
         PagerLabel.Text = $"Showing {page.From}–{page.To} of {page.TotalCount} {(page.TotalCount == 1 ? "record" : "records")}";
         PrevButton.IsEnabled = page.HasPrevious;
         NextButton.IsEnabled = page.HasNext;
-        Dispatcher.Dispatch(async () => await RecordsScroll.ScrollToAsync(0, 0, false));
     }
 
-    private View RecordRow(RecordVaccination v, DateTime today)
+    private void AddRecordRow(FlexTable table, RecordVaccination v, DateTime today)
     {
-        var grid = PageKit.RowGrid(RecordColumns, 68);
+        var grid = table.NewRow(68);
         var date = new VerticalStackLayout
         {
             Spacing = 2,
@@ -353,9 +350,9 @@ public partial class VaccinationPage : ContentView
         }
         grid.Add(date, 0, 0);
         grid.Add(PetCell(v), 1, 0);
-        grid.Add(PageKit.Cell(v.OwnerName), 2, 0);
+        grid.Add(Trimmed(PageKit.Cell(v.OwnerName)), 2, 0);
         grid.Add(TwoLines(v.VaccineName, v.DoseText), 3, 0);
-        grid.Add(PageKit.Cell(v.GivenByName), 4, 0);
+        grid.Add(Trimmed(PageKit.Cell(v.GivenByName)), 4, 0);
         grid.Add(new VerticalStackLayout
         {
             Spacing = 3,
@@ -370,19 +367,26 @@ public partial class VaccinationPage : ContentView
         menu = PageKit.IconButton("ellipsis-vertical", "Actions for " + v.PetName + "'s vaccination", () => MenuRequested?.Invoke(this, (menu, v, false)));
         grid.Add(menu, 6, 0);
 
-        AddRowTap(grid, RecordColumns, () => CardRequested?.Invoke(this, v));
-        return PageKit.WithBottomLine(grid);
+        table.AddRow(grid, () => CardRequested?.Invoke(this, v));
     }
 
     // Building blocks -------------------------------------------------------------------------------
 
+    private static Label Trimmed(Label label)
+    {
+        label.LineBreakMode = LineBreakMode.TailTruncation;
+        label.Margin = new Thickness(0, 0, 12, 0);
+        return label;
+    }
+
     private static View TwoLines(string first, string second) => new VerticalStackLayout
     {
         VerticalOptions = LayoutOptions.Center,
+        Margin = new Thickness(0, 0, 12, 0),
         Children =
         {
-            new Label { Text = first, FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 148, HorizontalOptions = LayoutOptions.Start },
-            new Label { Text = second, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), HorizontalOptions = LayoutOptions.Start }
+            new Label { Text = first, FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, HorizontalOptions = LayoutOptions.Fill },
+            new Label { Text = second, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), LineBreakMode = LineBreakMode.TailTruncation, HorizontalOptions = LayoutOptions.Fill }
         }
     };
 
@@ -397,25 +401,12 @@ public partial class VaccinationPage : ContentView
                 VerticalOptions = LayoutOptions.Center,
                 Children =
                 {
-                    new Label { Text = v.PetName, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 115, HorizontalOptions = LayoutOptions.Start },
-                    new Label { Text = v.SpeciesAndBreed, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 140 }
+                    new Label { Text = v.PetName, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, HorizontalOptions = LayoutOptions.Fill },
+                    new Label { Text = v.SpeciesAndBreed, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), LineBreakMode = LineBreakMode.TailTruncation, HorizontalOptions = LayoutOptions.Fill }
                 }
             }
         }
     };
-
-    private static void AddRowTap(Grid grid, TableColumn[] columns, Action open)
-    {
-        var tap = new TapGestureRecognizer();
-        tap.Tapped += (s, e) =>
-        {
-            if (e.GetPosition(grid) is Point p && p.X > grid.Width - columns[^1].Width - 20) return; // actions column
-            open();
-        };
-        grid.GestureRecognizers.Add(tap);
-        HandCursor.Apply(grid);
-        PageKit.AddRowHover(grid);
-    }
 
     private View Clickable(View card, DueFilter filter)
     {

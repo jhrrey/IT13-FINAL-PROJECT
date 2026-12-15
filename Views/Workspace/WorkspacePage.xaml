@@ -15,6 +15,9 @@
         <!-- Declared after the content so its clinic dropdown draws above it. -->
         <workspace:SidebarView x:Name="SidebarPanel" Grid.RowSpan="2" />
 
+        <!-- Dispensing popup (Cashier/Staff), bottom right above the pages. -->
+        <shared:DispenseAlertToast x:Name="DispenseToastView" Grid.ColumnSpan="2" Grid.RowSpan="2" />
+
         <!-- Account menu (opened from the profile chip), above everything. -->
         <shared:ActionsMenuLayer x:Name="AccountMenuLayer" Grid.ColumnSpan="2" Grid.RowSpan="2" />
     </Grid>

@@ -45,7 +45,7 @@ public sealed class ReceivePaymentView : ContentView
         summary.Add(Small(CurrencyHelper.Peso(bill.TotalAmount), end: true), 1, 0);
         summary.Add(Small("Paid"), 0, 1);
         summary.Add(Small(CurrencyHelper.Peso(bill.Paid), end: true), 1, 1);
-        summary.Add(new Label { Text = "Balance due", FontFamily = "DMSansBold", FontSize = 15, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 0, 2);
+        summary.Add(new Label { Text = "Payable", FontFamily = "DMSansBold", FontSize = 15, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 0, 2);
         summary.Add(new Label { Text = CurrencyHelper.Peso(bill.Balance), FontFamily = "NunitoExtraBold", FontSize = 28, TextColor = ThemeResources.Color("Navy"), HorizontalOptions = LayoutOptions.End }, 1, 2);
         var summaryBox = new Border { Padding = new Thickness(16, 14), StrokeThickness = 0, StrokeShape = new RoundRectangle { CornerRadius = 10 }, BackgroundColor = ThemeResources.Color("CyanSoft"), Content = summary };
 
@@ -79,7 +79,7 @@ public sealed class ReceivePaymentView : ContentView
             {
                 summaryBox,
                 new VerticalStackLayout { Children = { PharmacyKit.FieldLabel("Payment method"), chips } },
-                new VerticalStackLayout { Children = { PharmacyKit.FieldLabel("Amount to pay *"), _amountBox, PharmacyKit.Hint("Leave a balance for partial payment."), _amountError } },
+                new VerticalStackLayout { Children = { PharmacyKit.FieldLabel("Amount to pay *"), _amountBox, PharmacyKit.Hint("Leave some unpaid for a partial payment."), _amountError } },
                 _cashSection,
                 _referenceSection,
                 _message

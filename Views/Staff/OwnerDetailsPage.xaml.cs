@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Maui.Controls.Shapes;
+using VetCare.Models;
 using VetCare.Models.Entities;
 using VetCare.Models.Repositories;
 using VetCare.Views.Controls;
@@ -27,15 +28,37 @@ public sealed class OwnerProfile
 
     /// <summary>Cashier/Staff: true. Administrator (view only): false.</summary>
     public bool CanEdit { get; init; }
+
+    // CRM features ------------------------------------------------------------------------------------------------
+
+    /// <summary>The Owner history summary card.</summary>
+    public OwnerHistory History { get; init; }
+
+    /// <summary>Past visits, newest first (Visit timeline tab).</summary>
+    public IReadOnlyList<OwnerVisit> Visits { get; init; } = Array.Empty<OwnerVisit>();
+
+    /// <summary>Contact logs, newest first (Contact history tab).</summary>
+    public IReadOnlyList<ContactLog> Contacts { get; init; } = Array.Empty<ContactLog>();
+
+    /// <summary>Rule 8: money values (summary blocks, Billing history) for Cashier/Staff and the Administrator, not Veterinarians.</summary>
+    public bool ShowMoney { get; init; } = true;
+
+    /// <summary>The Contact history tab (Cashier/Staff and the Administrator).</summary>
+    public bool ShowContacts { get; init; } = true;
+
+    /// <summary>"Log contact" on the Contact history tab (Cashier/Staff).</summary>
+    public bool CanLogContact { get; init; }
 }
 
 /// <summary>The owner profile page: header, quick stats, and Pets / Appointments / Billing history tabs.</summary>
 public partial class OwnerDetailsPage : ContentView
 {
 
-    private readonly List<(Label Label, BoxView Line)> _tabs = new();
+    private const string PetsKey = "pets", TimelineKey = "timeline", AppointmentsKey = "appointments", BillingKey = "billing", ContactsKey = "contacts";
+
+    private readonly List<(string Key, Label Label, BoxView Line)> _tabs = new();
     private OwnerProfile _profile;
-    private int _activeTab;
+    private string _activeTab = PetsKey;
     private bool _wide = true;
 
     public OwnerDetailsPage()
@@ -51,10 +74,6 @@ public partial class OwnerDetailsPage : ContentView
         AddPetButton.Clicked += (s, e) => AddPetRequested?.Invoke(this, EventArgs.Empty);
         BookButton.Clicked += (s, e) => BookRequested?.Invoke(this, EventArgs.Empty);
 
-        AddTab("Pets", 0);
-        AddTab("Appointments", 1);
-        AddTab("Billing history", 2);
-
         SizeChanged += (s, e) => ApplyWidth(Width);
     }
 
@@ -68,6 +87,12 @@ public partial class OwnerDetailsPage : ContentView
 
     /// <summary>"View receipt" on a bill (argument: BillID); only shown when someone handles it.</summary>
     public event EventHandler<int> BillRequested;
+
+    /// <summary>"Log contact" on the Contact history tab.</summary>
+    public event EventHandler LogContactRequested;
+
+    /// <summary>Opens a tab after the page is shown (e.g. Contact history after logging a contact).</summary>
+    public void OpenContactHistory() { if (_tabs.Any(t => t.Key == ContactsKey)) SelectTab(ContactsKey); }
 
     public void Show(OwnerProfile profile)
     {
@@ -86,14 +111,17 @@ public partial class OwnerDetailsPage : ContentView
 
         ButtonsRow.IsVisible = profile.CanEdit;
 
-        var stats = profile.Stats;
-        StatsRow.Children.Clear();
-        StatsRow.Children.Add(StatChip("Pets", stats.PetCount.ToString(), highlight: false));
-        StatsRow.Children.Add(StatChip("Next appointment",
-            stats.NextAppointment?.ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture) ?? "None", highlight: false));
-        StatsRow.Children.Add(StatChip("Unpaid balance", Money(stats.UnpaidBalance), highlight: stats.HasUnpaidBalance));
+        SummaryHost.Content = profile.History == null ? null : new OwnerSummaryCard(profile.History, profile.ShowMoney);
 
-        SelectTab(_activeTab);
+        // Tabs: Pets, Visit timeline, Appointments, Billing history (money), Contact history (Staff and Administrator).
+        _tabs.Clear();
+        TabsRow.Children.Clear();
+        AddTab("Pets", PetsKey);
+        AddTab("Visit timeline", TimelineKey);
+        AddTab("Appointments", AppointmentsKey);
+        if (profile.ShowMoney) AddTab("Billing history", BillingKey);
+        if (profile.ShowContacts) AddTab("Contact history", ContactsKey);
+        SelectTab(_tabs.Any(t => t.Key == _activeTab) ? _activeTab : PetsKey);
     }
 
     // Header and stats ----------------------------------------------------------------------
@@ -108,70 +136,139 @@ public partial class OwnerDetailsPage : ContentView
         }
     };
 
-    private static View StatChip(string label, string value, bool highlight) => new Border
-    {
-        Padding = new Thickness(14, 8),
-        Margin = new Thickness(0, 0, 10, 10),
-        BackgroundColor = ThemeResources.Color("Surface"),
-        Stroke = ThemeResources.Color("BorderColor"),
-        StrokeThickness = 1,
-        StrokeShape = new RoundRectangle { CornerRadius = 18 },
-        Content = new Label
-        {
-            FormattedText = new FormattedString
-            {
-                Spans =
-                {
-                    new Span { Text = label + ": ", FontSize = 14, TextColor = ThemeResources.Color("BodyText") },
-                    new Span
-                    {
-                        Text = value,
-                        FontSize = 14,
-                        FontFamily = "DMSansBold",
-                        TextColor = ThemeResources.Color(highlight ? "Orange" : "Navy")
-                    }
-                }
-            }
-        }
-    };
-
     private static string Money(decimal amount) => Helpers.CurrencyHelper.Peso(amount);
 
     // Tabs -----------------------------------------------------------------------------------
 
-    private void AddTab(string text, int index)
+    private void AddTab(string text, string key)
     {
         var label = new Label { Text = text, FontSize = 15, VerticalOptions = LayoutOptions.Center };
         var line = new BoxView { HeightRequest = 2, CornerRadius = 1, VerticalOptions = LayoutOptions.End };
         var tab = new Grid { HeightRequest = 40, Children = { label, line } };
 
         var tap = new TapGestureRecognizer();
-        tap.Tapped += (s, e) => SelectTab(index);
+        tap.Tapped += (s, e) => SelectTab(key);
         tab.GestureRecognizers.Add(tap);
         HandCursor.Apply(tab);
 
-        _tabs.Add((label, line));
+        _tabs.Add((key, label, line));
         TabsRow.Children.Add(tab);
     }
 
-    private void SelectTab(int index)
+    private void SelectTab(string key)
     {
-        _activeTab = index;
-        for (int i = 0; i < _tabs.Count; i++)
+        _activeTab = key;
+        foreach (var (k, label, line) in _tabs)
         {
-            bool active = i == index;
-            _tabs[i].Label.FontFamily = active ? "DMSansBold" : "DMSansMedium";
-            _tabs[i].Label.TextColor = ThemeResources.Color(active ? "Orange" : "BodyText");
-            _tabs[i].Line.Color = active ? ThemeResources.Color("Orange") : Colors.Transparent;
+            bool active = k == key;
+            label.FontFamily = active ? "DMSansBold" : "DMSansMedium";
+            label.TextColor = ThemeResources.Color(active ? "Orange" : "BodyText");
+            line.Color = active ? ThemeResources.Color("Orange") : Colors.Transparent;
         }
 
         if (_profile == null) return;
-        TabContent.Content = index switch
+        TabContent.Content = key switch
         {
-            0 => PetsTab(),
-            1 => AppointmentsTab(),
-            _ => BillingTab()
+            TimelineKey => TimelineTab(),
+            AppointmentsKey => AppointmentsTab(),
+            BillingKey => BillingTab(),
+            ContactsKey => ContactsTab(),
+            _ => PetsTab()
         };
+    }
+
+    // CRM features: Visit timeline and Contact history ------------------------------------------------------------
+
+    /// <summary>Completed visits, newest first: a dot and line, the date, the pet, a reason pill and the vet.</summary>
+    private View TimelineTab()
+    {
+        if (_profile.Visits.Count == 0)
+            return Card(PageKit.EmptyState("history", "No visits yet", "Completed visits appear here."));
+
+        var stack = new VerticalStackLayout { Spacing = 0, Padding = new Thickness(20, 16) };
+        for (int i = 0; i < _profile.Visits.Count; i++)
+        {
+            var v = _profile.Visits[i];
+            bool last = i == _profile.Visits.Count - 1;
+            var rail = new Grid { WidthRequest = 20 };
+            if (!last) rail.Add(new BoxView { WidthRequest = 2, Color = ThemeResources.Color("BorderColor"), HorizontalOptions = LayoutOptions.Center, Margin = new Thickness(0, 14, 0, 0) });
+            rail.Add(new Ellipse { WidthRequest = 12, HeightRequest = 12, Fill = ThemeResources.Color(i == 0 ? "Orange" : "Cyan"), Stroke = ThemeResources.Color("Navy"), StrokeThickness = i == 0 ? 0 : 1, HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Start, Margin = new Thickness(0, 4, 0, 0) });
+
+            var (chip, _) = AppointmentFormData.SplitReason(v.Reason);
+            var body = new VerticalStackLayout
+            {
+                Spacing = 4,
+                Padding = new Thickness(0, 0, 0, last ? 0 : 18),
+                Children =
+                {
+                    new Label { Text = v.When.ToString("MMM dd, yyyy · h:mm tt", CultureInfo.InvariantCulture), FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy") },
+                    new HorizontalStackLayout
+                    {
+                        Spacing = 8,
+                        Children =
+                        {
+                            PetsPage.SpeciesAvatar(v.Species, 24),
+                            new Label { Text = v.PetName, FontSize = 14, FontFamily = "DMSansMedium", TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center },
+                            Badges.Pill(string.IsNullOrEmpty(chip) ? "Visit" : chip, "Navy", "PaleBlue"),
+                            new Label { Text = v.VetName, FontSize = 13.5, TextColor = ThemeResources.Color("BodyText"), VerticalOptions = LayoutOptions.Center }
+                        }
+                    }
+                }
+            };
+            var row = new Grid { ColumnSpacing = 14, ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star) } };
+            row.Add(rail, 0, 0);
+            row.Add(body, 1, 0);
+            stack.Children.Add(row);
+        }
+        return Card(stack, padding: 0);
+    }
+
+    /// <summary>Date, reason, method, outcome, notes and staff name; "Log contact" for Cashier/Staff.</summary>
+    private View ContactsTab()
+    {
+        var head = new Grid { Padding = new Thickness(20, 14), ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
+        head.Add(new Label { Text = "Contact history", FontFamily = "DMSansBold", FontSize = 16, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 0, 0);
+        if (_profile.CanLogContact)
+            head.Add(PharmacyKit.SmallButton("Log contact", "phone", true, () => LogContactRequested?.Invoke(this, EventArgs.Empty), "Log contact"), 1, 0);
+
+        var table = new FlexTable(new("Date", 130), new("Reason", 110), new("Method", 130), new("Outcome", 170), new("Notes", 220, true), new("Staff", 150));
+        if (_profile.Contacts.Count == 0)
+            table.AddMessage(new Label { Text = "No contact logged yet.", FontSize = 14, TextColor = ThemeResources.Color("Muted"), Margin = new Thickness(20, 16) });
+        foreach (var c in _profile.Contacts)
+        {
+            var row = table.NewRow(58);
+            row.Add(new VerticalStackLayout
+            {
+                VerticalOptions = LayoutOptions.Center,
+                Children =
+                {
+                    new Label { Text = c.ContactedAt.ToString("MMM dd, yyyy", CultureInfo.InvariantCulture), FontSize = 14, TextColor = ThemeResources.Color("Navy") },
+                    new Label { Text = c.ContactedAt.ToString("h:mm tt", CultureInfo.InvariantCulture), FontSize = 12.5, TextColor = ThemeResources.Color("Muted") }
+                }
+            }, 0, 0);
+            var (rb, rf) = ContactReasons.ColorsFor(c.Reason);
+            row.Add(Badges.Pill(ContactReasons.Label(c.Reason), rf, rb), 1, 0);
+            row.Add(new HorizontalStackLayout
+            {
+                Spacing = 6,
+                VerticalOptions = LayoutOptions.Center,
+                Children =
+                {
+                    new LucideIcon { Icon = ContactMethods.IconFor(c.Method), StrokeColor = ThemeResources.Color("BodyText"), WidthRequest = 15, HeightRequest = 15, VerticalOptions = LayoutOptions.Center },
+                    PageKit.Cell(c.Method)
+                }
+            }, 2, 0);
+            var (ob, of) = ContactOutcomes.ColorsFor(c.Outcome);
+            row.Add(Badges.Pill(c.Outcome, of, ob), 3, 0);
+            var notes = PageKit.Cell(string.IsNullOrEmpty(c.Notes) ? "—" : c.Notes, muted: string.IsNullOrEmpty(c.Notes));
+            notes.LineBreakMode = LineBreakMode.TailTruncation;
+            notes.Margin = new Thickness(0, 0, 12, 0);
+            if (!string.IsNullOrEmpty(c.Notes)) ToolTipProperties.SetText(notes, c.Notes);
+            row.Add(notes, 4, 0);
+            row.Add(PageKit.Cell(c.ContactedByName), 5, 0);
+            table.AddRow(row);
+        }
+        return Card(new VerticalStackLayout { Children = { head, table } }, padding: 0);
     }
 
     private View PetsTab()
@@ -310,7 +407,7 @@ public partial class OwnerDetailsPage : ContentView
             return Card(PageKit.EmptyState("circle-dollar-sign", "No bills yet",
                 _profile.LinksAvailable ? null : "Bills will appear here once the Billing module is added."));
 
-        var columns = new[] { new TableColumn("Bill no.", 140), new TableColumn("Bill date", 130), new TableColumn("Pet", 140), new TableColumn("Amount", 120), new TableColumn("Balance", 120), new TableColumn("Status", 110), new TableColumn("", 120) };
+        var columns = new[] { new TableColumn("Bill no.", 140), new TableColumn("Bill date", 130), new TableColumn("Pet", 140), new TableColumn("Amount", 120), new TableColumn("Payable", 120), new TableColumn("Status", 110), new TableColumn("", 120) };
         var stack = new VerticalStackLayout { Children = { PageKit.HeaderRow(columns) } };
         foreach (var b in _profile.Bills)
         {

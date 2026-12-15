@@ -106,7 +106,7 @@ public partial class MedicalRecordDetailsPage : ContentView
 
     private static View PrescriptionsCard(IReadOnlyList<RecordPrescription> items)
     {
-        var columns = new[] { new TableColumn("Medicine", 240), new TableColumn("Qty", 90), new TableColumn("Dosage", 150), new TableColumn("Instructions", 260), new TableColumn("Dispensed", 130) };
+        var columns = new[] { new TableColumn("Medicine", 240), new TableColumn("Qty", 90), new TableColumn("Dosage", 150), new TableColumn("Instructions", 260), new TableColumn("Status", 140) };
         if (items.Count == 0) return Titled("Prescriptions", Empty("No medicines prescribed."));
         var stack = new VerticalStackLayout { Children = { PageKit.HeaderRow(columns) } };
         foreach (var p in items)
@@ -116,7 +116,7 @@ public partial class MedicalRecordDetailsPage : ContentView
             row.Add(PageKit.Cell(p.Quantity + " " + p.Unit), 1, 0);
             row.Add(PageKit.Cell(p.Dosage ?? "—"), 2, 0);
             row.Add(PageKit.Cell(p.Instructions ?? "—", muted: true), 3, 0);
-            row.Add(p.IsDispensed ? Badges.Pill("Yes", "CompletedText", "Mint") : Badges.Pill("Not yet", "Warning", "WarningSoft"), 4, 0);
+            row.Add(Badges.DispenseStatus(p.DispenseStatus, p.NotDispensedReason), 4, 0);
             stack.Children.Add(PageKit.WithBottomLine(row));
         }
         return Titled("Prescriptions", new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = stack }, padding: 0);

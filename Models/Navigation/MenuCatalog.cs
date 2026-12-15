@@ -76,6 +76,7 @@ public static class MenuCatalog
     public const string Appointments = "appointments";
     public const string MedicalRecords = "medical-records";
     public const string Vaccinations = "vaccinations";
+    public const string FollowUps = "follow-ups";
     public const string Medicines = "medicines";
     public const string Prescriptions = "prescriptions";
     public const string Billing = "billing";
@@ -119,7 +120,8 @@ public static class MenuCatalog
             new ModuleItem(Pets, "Pets", "paw-print", "Each pet's species, breed, age and weight, linked to its owner."),
             new ModuleItem(Appointments, "Appointments", "calendar-days", "Book, reschedule, check in and complete visits."),
             new ModuleItem(MedicalRecords, "Medical records", "clipboard-plus", "Consultations, diagnoses, treatments and each pet's full history."),
-            new ModuleItem(Vaccinations, "Vaccinations", "shield-check", "Vaccines given and when the next dose is due.")),
+            new ModuleItem(Vaccinations, "Vaccinations", "shield-check", "Vaccines given and when the next dose is due."),
+            new ModuleItem(FollowUps, "Follow-ups", "phone-call", "Who to contact today, and why: vaccines due, reminders, missed visits and balances.")),
 
         new MenuSection("Pharmacy & billing",
             new ModuleItem(Medicines, "Medicines & stock", "warehouse", "Medicine stock levels, low-stock alerts and stock in/out history."),
@@ -141,7 +143,7 @@ public static class MenuCatalog
     };
 
     private static readonly string[] PetCareAndBilling =
-        { Owners, Pets, Appointments, MedicalRecords, Vaccinations, Medicines, Prescriptions, Billing };
+        { Owners, Pets, Appointments, MedicalRecords, Vaccinations, FollowUps, Medicines, Prescriptions, Billing };
 
     /// <summary>What <paramref name="role"/> may do in the module <paramref name="itemKey"/>. A null role is a guest (preview).</summary>
     public static ModuleAccess AccessFor(string role, string itemKey)
@@ -149,7 +151,7 @@ public static class MenuCatalog
         switch (role)
         {
             case null:
-                return itemKey == AuditTrail ? ModuleAccess.Hidden : ModuleAccess.Full; // guest preview shows the clinic modules
+                return itemKey is AuditTrail or FollowUps ? ModuleAccess.Hidden : ModuleAccess.Full; // guest preview shows the clinic modules
 
             case Roles.SuperAdmin:
                 return SuperAdminSections.Any(s => s.Items.Any(i => i.Key == itemKey))
@@ -162,14 +164,15 @@ public static class MenuCatalog
 
             case Roles.Veterinarian:
                 // Pharmacy: vets prescribe inside the consultation; here they only view stock and prescriptions.
-                if (itemKey is Medicines or Prescriptions) return ModuleAccess.ViewOnly;
+                // CRM features: Owners read only (visit history and counts, no money).
+                if (itemKey is Medicines or Prescriptions or Owners) return ModuleAccess.ViewOnly;
                 return itemKey is ClinicDashboard or Appointments or Pets or MedicalRecords or Vaccinations
                     ? ModuleAccess.Full
                     : ModuleAccess.Hidden;
 
             case Roles.CashierStaff:
                 if (itemKey is MedicalRecords or Vaccinations) return ModuleAccess.ViewOnly; // view & print (e.g. for the owner)
-                return itemKey is ClinicDashboard or Owners or Pets or Appointments or Medicines or Prescriptions or Billing
+                return itemKey is ClinicDashboard or Owners or Pets or Appointments or FollowUps or Medicines or Prescriptions or Billing
                     ? ModuleAccess.Full
                     : ModuleAccess.Hidden;
 

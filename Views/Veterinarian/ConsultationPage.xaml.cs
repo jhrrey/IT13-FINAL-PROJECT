@@ -43,7 +43,7 @@ public partial class ConsultationPage : ContentView
     private sealed class RxRow
     {
         public int PrescriptionId;
-        public bool IsDispensed;
+        public bool IsSettled;
         public View View;
         public Picker Medicine;
         public Entry Quantity, Dosage, Instructions;
@@ -144,8 +144,8 @@ public partial class ConsultationPage : ContentView
         Notes = _notes.Text,
         Prescriptions = _rx.Select(r => new PrescriptionRow(
             r.PrescriptionId,
-            r.IsDispensed ? r.FixedMedicineId : r.Medicine.SelectedIndex >= 0 ? r.Options[r.Medicine.SelectedIndex].MedicineId : 0,
-            r.Quantity.Text, r.Dosage.Text, r.Instructions.Text, r.IsDispensed)).ToList(),
+            r.IsSettled ? r.FixedMedicineId : r.Medicine.SelectedIndex >= 0 ? r.Options[r.Medicine.SelectedIndex].MedicineId : 0,
+            r.Quantity.Text, r.Dosage.Text, r.Instructions.Text, r.IsSettled)).ToList(),
         Vaccinations = _vx.Select(v => new VaccinationRow(
             v.Vaccine.SelectedIndex >= 0 ? v.Options[v.Vaccine.SelectedIndex].MedicineId : 0,
             v.Dose.Text, v.NextDue.Date)).ToList(),
@@ -358,12 +358,34 @@ public partial class ConsultationPage : ContentView
         }));
 
         // 6. Vaccinations
-        var vxHeader = ColumnHeader(new[] { ("Vaccine", 0), ("Dose no.", 1), ("Next due", 2) }, VxColumns());
-        RightColumn.Children.Add(Section("syringe", "Vaccinations", new VerticalStackLayout
+        if (_data.EditMode)
         {
-            Spacing = 10,
-            Children = { vxHeader, _vxStack, DashedButton("Add vaccine", () => AddVxRow(null)) }
-        }));
+            // Locked once the visit is completed (the stock was taken then): fix mistakes with a note and "Adjust stock".
+            var locked = new VerticalStackLayout { Spacing = 8 };
+            if (_data.Vaccinations.Count == 0)
+                locked.Children.Add(new Label { Text = "No vaccines were given at this visit.", FontSize = 14, TextColor = ThemeResources.Color("Muted") });
+            foreach (var v in _data.Vaccinations)
+                locked.Children.Add(new Label
+                {
+                    Text = v.VaccineName + " · Dose " + v.DoseNo + (v.NextDueDate == null ? string.Empty : " · next due " + v.NextDueDate.Value.ToString("MMM d, yyyy")),
+                    FontFamily = "DMSansMedium", FontSize = 14.5, TextColor = ThemeResources.Color("Navy")
+                });
+            locked.Children.Add(new Label
+            {
+                Text = "Vaccines are locked after the visit is completed. Add a note to the record, and ask the staff to adjust the stock if needed.",
+                FontSize = 13, TextColor = ThemeResources.Color("Muted")
+            });
+            RightColumn.Children.Add(Section("syringe", "Vaccinations", locked));
+        }
+        else
+        {
+            var vxHeader = ColumnHeader(new[] { ("Vaccine", 0), ("Dose no.", 1), ("Next due", 2) }, VxColumns());
+            RightColumn.Children.Add(Section("syringe", "Vaccinations", new VerticalStackLayout
+            {
+                Spacing = 10,
+                Children = { vxHeader, _vxStack, DashedButton("Add vaccine", () => AddVxRow(null)) }
+            }));
+        }
 
         // 7. Follow-up (not when editing a finished record)
         if (!_data.EditMode)
@@ -418,7 +440,7 @@ public partial class ConsultationPage : ContentView
             _notes.Text = r.Notes;
         }
         foreach (var p in _data.Prescriptions) AddRxRow(p);
-        foreach (var v in _data.Vaccinations) AddVxRow(v);
+        if (!_data.EditMode) foreach (var v in _data.Vaccinations) AddVxRow(v);
         UpdateTemperatureWarning();
     }
 
@@ -437,7 +459,7 @@ public partial class ConsultationPage : ContentView
         var row = new RxRow
         {
             PrescriptionId = existing?.PrescriptionId ?? 0,
-            IsDispensed = existing?.IsDispensed == true,
+            IsSettled = existing?.IsSettled == true,
             FixedMedicineId = existing?.MedicineId ?? 0,
             Options = _data.Medicines.Where(m => !m.IsVaccine).ToList(),
             Warning = new Label { FontFamily = "DMSansMedium", FontSize = 13, TextColor = ThemeResources.Color("Warning"), IsVisible = false },
@@ -445,15 +467,21 @@ public partial class ConsultationPage : ContentView
         };
 
         var grid = new Grid { ColumnDefinitions = RxColumns(), ColumnSpacing = 8 };
-        if (row.IsDispensed)
+        if (row.IsSettled)
         {
-            // Already dispensed: shown, but no longer editable.
+            // Already dispensed (or marked not dispensed): shown, but no longer editable.
             grid.Add(Cell(existing.MedicineName), 0, 0);
             grid.Add(Cell(existing.Quantity.ToString()), 1, 0);
             grid.Add(Cell(existing.Dosage ?? "—"), 2, 0);
             grid.Add(Cell(existing.Instructions ?? "—"), 3, 0);
-            var dispensed = new LucideIcon { Icon = "circle-check", StrokeColor = ThemeResources.Color("Success"), WidthRequest = 20, HeightRequest = 20, HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center };
-            ToolTipProperties.SetText(dispensed, "Already dispensed — can’t be changed");
+            var dispensed = new LucideIcon
+            {
+                Icon = existing.IsDispensed ? "circle-check" : "circle-minus",
+                StrokeColor = ThemeResources.Color(existing.IsDispensed ? "Success" : "Muted"),
+                WidthRequest = 20, HeightRequest = 20, HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center
+            };
+            ToolTipProperties.SetText(dispensed, existing.IsDispensed ? "Already dispensed — can’t be changed"
+                : "Not dispensed (" + (existing.NotDispensedReason ?? "no reason") + ") — can’t be changed");
             grid.Add(dispensed, 4, 0);
             row.Medicine = new Picker();
             row.Quantity = new Entry { Text = existing.Quantity.ToString() };
@@ -500,7 +528,7 @@ public partial class ConsultationPage : ContentView
     /// <summary>Rule 8: "Only 5 in stock — can't be dispensed yet."</summary>
     private static void UpdateStockWarning(RxRow row)
     {
-        if (row.IsDispensed || row.Medicine.SelectedIndex < 0) { row.Warning.IsVisible = false; return; }
+        if (row.IsSettled || row.Medicine.SelectedIndex < 0) { row.Warning.IsVisible = false; return; }
         var medicine = row.Options[row.Medicine.SelectedIndex];
         bool over = int.TryParse(row.Quantity.Text, out int qty) && qty > medicine.StockQty;
         row.Warning.Text = "Only " + medicine.StockQty + " in stock — can’t be dispensed yet.";
@@ -550,8 +578,14 @@ public partial class ConsultationPage : ContentView
                 settingDate = false;
             }
             string lastText = last == null ? "First dose" : "Last: Dose " + last.DoseNo + " on " + last.DateGiven.ToString("MMM d");
-            hint.Text = lastText + " · " + suggested + (vaccine.InStock ? string.Empty : " · Out of stock");
-            hint.TextColor = ThemeResources.Color(vaccine.InStock ? "Muted" : "Danger");
+            // Stock is only taken when the visit is completed: a draft can hold a vaccine with no stock, but the
+            // visit can't be completed until it is in stock. Amber warning for expired / out of stock / low.
+            string warning = vaccine.IsExpired ? "Expired — you can save a draft, but can’t complete the visit with it"
+                : !vaccine.InStock ? "Out of stock — you can save a draft, but can’t complete the visit until stock is added"
+                : StockStatusHelper.StatusOf(vaccine, DateTime.Today) == StockStatus.LowStock ? "Low stock — only " + vaccine.StockQty + " left"
+                : null;
+            hint.Text = lastText + " · " + suggested + (warning == null ? string.Empty : "\n⚠ " + warning);
+            hint.TextColor = ThemeResources.Color(warning == null ? "Muted" : "ConsultText");
             hint.IsVisible = true;
         }
 

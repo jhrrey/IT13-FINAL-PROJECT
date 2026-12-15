@@ -14,7 +14,7 @@ The Vaccination module keeps track of every vaccine a pet receives and **when th
 - Vaccines are **given and recorded by the vet during a consultation**, in the Medical Records module. This module shows those records in one place.
 - It lists the pets that are **due soon or overdue**, so staff can contact the owners and book a visit.
 - It prints a **vaccination card** for the owner.
-- Each vaccine is a **medicine in stock** (category *Vaccine*), so giving one lowers the stock and adds it to the bill.
+- Each vaccine is a **medicine in stock** (category *Vaccine*). The stock goes down, and the vaccine can be billed, **only once the vet completes the visit**. While the visit is still a draft, vaccine rows are just part of the draft.
 
 | Role | Access |
 |---|---|
@@ -75,7 +75,9 @@ The Vaccination module keeps track of every vaccine a pet receives and **when th
 - In the **Vaccinations** section of the consultation form, the vet adds a row: Vaccine, Dose no., and Next due date.
 - The **dose number is filled in automatically** (the last dose of that vaccine + 1).
 - The **next due date is suggested automatically** from the vaccine type, and the vet can change it.
-- The current vaccine stock is shown in the dropdown.
+- The current vaccine stock is shown in the dropdown. An **amber warning** shows under the row when the vaccine is low, out of stock or expired. The vet can still **save a draft** with it, but cannot **complete the visit** until it is in stock.
+- While the visit is **In Consultation**, vaccine rows are saved only as part of the draft (they are not Vaccination records yet). The vet can add, change or remove them as often as needed. They do **not** change the stock, create no inventory transaction, are not billed, and do not appear in the pet's vaccination history or the due / overdue lists.
+- After **Save & complete visit**, the rows are locked.
 
 ### C. Pet vaccination card
 - Opened from a pet profile or a vaccination record.
@@ -93,9 +95,9 @@ The Vaccination module keeps track of every vaccine a pet receives and **when th
 1. Only **Veterinarians** can record or edit vaccinations. Staff and Admin can only view, and Staff can print and book follow-ups.
 2. Users only see vaccinations from **their own clinic** (through the pet's owner).
 3. A vaccination is recorded **during a consultation** and must be linked to its **Medical Record**.
-4. The selected item must be a **Medicine with the category Vaccine**, and it must have **at least 1 in stock**.
-5. **Recording a vaccine lowers its stock by 1** and adds a "Stock Out" entry to InventoryTransaction automatically.
-6. The vaccine is **added to the visit's bill** as a BillItem with the item type *Vaccine*.
+4. The selected item must be a **Medicine with the category Vaccine**. A draft may hold one with no stock, but the visit **can't be completed** until each vaccine is **in stock and not expired**. The stock is checked again at the moment of completion, because it may have changed since the draft was saved. If it fails, the visit is not completed, nothing is saved or deducted, and a message such as "Anti-rabies is out of stock. Remove it or ask the staff to add stock." is shown.
+5. **Only when the vet completes the visit**, in one SQL transaction: the medical record is saved as final, the Vaccination records are created from the vaccine rows, each vaccine lowers its stock by 1 (two doses of the same vaccine lower it by 2) with an InventoryTransaction of type **"Vaccine Used"** (quantity −1, with the **Vaccination ID** in the remarks), and the appointment becomes Completed. If any part fails, all of it is undone. Each Vaccination can have only **one** "Vaccine Used" transaction, so clicking complete twice or syncing twice deducts only once. An audit entry (Pharmacy, Adjust, Info) is saved for the deduction.
+6. The vaccine is **added to the bill when the bill is created**, taken from the completed Vaccination records (not typed manually), as a BillItem with the item type *Vaccine*.
 7. **Date given can't be in the future.** The next due date must be **after** the date given.
 8. The dose number is suggested automatically but can be changed. It must be 1 or higher.
 9. **Default next due dates** (suggested, can be changed), for example:
@@ -103,7 +105,7 @@ The Vaccination module keeps track of every vaccine a pet receives and **when th
    - 5-in-1 / DHPPiL (puppy series): 3 weeks between doses, then a yearly booster
    - 4-in-1 / FVRCP (kitten series): 3 weeks between doses, then a yearly booster
    - Kennel cough (Bordetella): 1 year
-10. A vaccination can only be **edited by the vet who gave it, on the same day**. After that it's locked.
+10. Once the visit is completed, the **vaccine rows are locked** in the consultation form. A vaccination can only be edited by the vet who gave it, on the same day, and only its **dose no. and next due date** (the vaccine itself can't change, because its stock was already taken). Mistakes in the vaccine or the stock are corrected by the staff with **Adjust stock** (Pharmacy) and by adding a **note** to the medical record.
 11. Vaccination records are **never deleted**, since they're part of the pet's health history.
 
 > **Optional ERD additions:**
@@ -115,8 +117,8 @@ The Vaccination module keeps track of every vaccine a pet receives and **when th
 ## 5. Offline / online sync
 
 - Vets **can record vaccinations offline** during a consultation.
-- The vaccination, stock deduction, and inventory entry are saved together with SyncStatus = **Pending** and added to the SyncQueue.
-- When online, they're sent to the server and marked **Synced**.
+- The vaccination and its **"Vaccine Used"** inventory transaction (one per Vaccination ID) are created when the visit is completed, and are saved with SyncStatus = **Pending** and added to the SyncQueue. A draft's vaccine rows are not synced as vaccinations or stock changes.
+- When online, they're sent to the server and marked **Synced**. The "Vaccine Used" transactions sync like other inventory transactions, and the server **rebuilds the stock from the transactions**. A transaction that is synced twice is ignored (same Vaccination ID).
 - **Stock check after sync:** if two offline computers used the last dose of the same vaccine, the stock may drop below zero after syncing. The medicine is then flagged as **Conflict / Out of stock** so the staff can fix the count in Pharmacy.
 - Vaccination records are **never overwritten** by a sync. If they clash, both versions are kept for the vet to review.
 
@@ -245,3 +247,10 @@ All records:
 RESPONSIVE
 - Summary cards wrap to 2 per row on smaller widths, the vaccination card panel becomes full width, and tables scroll sideways if needed.
 ```
+
+---
+
+## CRM features (added by `VetCare_CRM_Features.md`)
+
+- Due vaccines also appear on the new **Follow-ups** page (Vaccines tab), and stay there until the vaccine is given or the pet has an appointment booked.
+- On the **Due list**, the row menu has **"Log contact"** (Cashier/Staff). It opens the same Log contact panel as the Follow-ups page, so the call or text is recorded against that vaccination.

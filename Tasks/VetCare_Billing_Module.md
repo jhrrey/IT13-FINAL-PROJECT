@@ -83,6 +83,7 @@ The Billing module is the **last step of a visit**. It collects all the charges 
 - **Summary cards:** Collected today (₱), Unpaid bills, Partially paid, Outstanding balance (₱).
 - **Tab 1 – Ready to bill (default):** completed appointments that don't have a bill yet.
   - Columns: Visit date, Pet, Owner, Vet, Reason, Items found (e.g., "1 vaccine, 2 medicines"), Action **Create bill**.
+  - Visits with **Pending prescriptions** show an amber pill **"2 to dispense"** in Items found, and the action becomes the navy outline **Dispense first**, which opens Prescriptions filtered to that visit.
 - **Tab 2 – Bills:** every bill in the clinic.
   - Columns: Bill no., Date, Owner, Pet, Total, Paid, Balance, Status, Sync, Actions.
   - Filters: status, date range, search (bill no., owner, pet).
@@ -97,7 +98,7 @@ The Billing module is the **last step of a visit**. It collects all the charges 
   - Consultation fee: the default amount from system settings, which the cashier can change.
   - Vaccines given during the visit (from Vaccination).
   - Medicines already dispensed for the visit (from Pharmacy).
-  - A note for prescriptions **not yet dispensed**: "2 prescriptions not dispensed yet — they'll be added when dispensed."
+  - A note only for prescriptions marked **Not dispensed**: "1 prescription was not dispensed (Owner declined): Otomax Ear Drops. It isn't on this bill." (Pending prescriptions block the bill, see rule 16.)
 - **"+ Add service"** button for extra charges (e.g., grooming, wound dressing, lab test), with a description, quantity, and price.
 - **Totals box:** Subtotal and **Total**.
 - Buttons: **Save as unpaid**, and **Save & receive payment**.
@@ -140,6 +141,8 @@ The Billing module is the **last step of a visit**. It collects all the charges 
 13. **Payments can't be edited or deleted** once saved.
 14. **Void** is only allowed when there are **no payments yet**, and the cashier must confirm. Voided bills are kept, not deleted. Dispensed medicines aren't returned to stock automatically, so the staff can use Adjust stock if they were really returned.
 15. An owner with an **unpaid or partial bill** shows the balance in the Owner module, and the owner can't be archived.
+16. **No bill while a prescription of the visit is Pending** (Tasks/VetCare_Prescription_Dispensing_Alerts.md). Checked in BillingController (Prepare / Create) and again under lock in `BillingRepository.CreateAsync`. Any route (Ready to bill, Appointments, the dashboard) shows the dialog **"Can't create the bill yet"**: "Luna has 2 prescriptions that aren't dispensed yet. Dispense them, or mark them as not dispensed, then try again." with **Close** and an orange **Go to Prescriptions** (filtered to the visit).
+17. Prescriptions marked **Not dispensed** are never billed, and medicines can't be dispensed once the visit's bill is **Paid or Void**.
 
 > **Optional ERD additions:**
 > - `BillNo VARCHAR(20)` on Bill, for a readable receipt number (e.g., **VC-2026-0001**), since GUIDs are too long to print.
@@ -237,7 +240,7 @@ TABS
 TAB 1 – READY TO BILL
 - Table inside a white card:
   - Columns: Visit date, Pet (species icon + name), Owner, Vet, Reason pill, Items found (small gray text: "Consultation, 1 vaccine"), Action.
-  - Action: orange small button "Create bill" (receipt icon).
+  - Action: orange small button "Create bill" (receipt icon). With pending prescriptions: an amber pill "2 to dispense" replaces the items text, and the action is the navy outline "Dispense first" (pill icon).
 - Empty state: receipt icon in a mint circle, "Nothing to bill", subtext "Completed visits will appear here."
 
 TAB 2 – BILLS
@@ -260,7 +263,7 @@ TAB 3 – PAYMENTS
   - Table columns: Type pill (Consultation = cyan, Medicine = pale blue, Vaccine = mint, Service = light gray), Description, Qty, Unit price, Subtotal, and a trash icon.
   - Consultation and Service rows have editable Qty and Unit price inputs (small, 40px tall). Medicine and Vaccine rows are read-only with a small lock icon and a gray tooltip "From pharmacy — can't be edited here".
   - Below the table: dashed-border button "+ Add service". It adds a row with a Description input, Qty, and Unit price.
-  - Amber info box (only if needed): "2 prescriptions not dispensed yet. They'll be added to this bill when dispensed."
+  - Amber info box (only when some prescriptions were marked Not dispensed): "1 prescription was not dispensed (Owner declined): Otomax Ear Drops. It isn't on this bill."
 - Totals card on the right (sticky, 320px): "Subtotal ₱1,070.00", divider, "Total" in 28px Nunito 800 navy "₱1,070.00".
 - Footer buttons: gray outline "Cancel", navy outline "Save as unpaid", orange "Save & receive payment".
 
@@ -304,7 +307,7 @@ Bills:
 - VC-2026-0141 — Nov 16, 2026 — Pedro Reyes — Luna — Total ₱1,070.00 — Paid ₱500.00 — Balance ₱570.00 — Partial — Synced
   Items: Consultation fee 1 × ₱400.00; Itraconazole 100 mg 14 × ₱35.00 = ₱490.00; Miconazole Cream 2% 1 × ₱180.00
 - VC-2026-0140 — Nov 15, 2026 — Pedro Reyes — Max — Total ₱400.00 — Paid ₱0.00 — Balance ₱400.00 — Unpaid — Pending
-  Items: Consultation fee 1 × ₱400.00 (note: Otomax Ear Drops not dispensed yet)
+  Items: Consultation fee 1 × ₱400.00 (note: Otomax Ear Drops not dispensed — Owner declined)
 - VC-2026-0139 — Nov 14, 2026 — Ana Villanueva — Snow — Total ₱475.00 — Paid ₱475.00 — Paid — Cash (received ₱500.00, change ₱25.00) — Synced
   Items: Consultation fee 1 × ₱400.00; Doxycycline 100 mg 5 × ₱15.00 = ₱75.00
 - VC-2026-0138 — Nov 13, 2026 — Carlo Mendoza — Rocky — Total ₱400.00 — Void — Synced

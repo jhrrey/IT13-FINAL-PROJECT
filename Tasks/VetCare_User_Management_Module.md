@@ -206,3 +206,12 @@ SAMPLE DATA (for preview)
 RESPONSIVE
 - Summary cards wrap to 2 per row on smaller widths, and the table scrolls sideways if needed.
 ```
+
+---
+
+## CRM features: permission changes (added by `VetCare_CRM_Features.md`)
+
+| Module | Super Admin | Administrator | Veterinarian | Cashier/Staff |
+|---|---|---|---|---|
+| **Follow-ups** (new, PET CARE) | — | View (page and contact history) | — | Full (log contacts) |
+| **Owners** | — | View | **View** (new: visit history and counts, no money) | Full |

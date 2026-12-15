@@ -81,7 +81,9 @@ GO
 -- 4. Indexes ---------------------------------------------------------------------------------------------
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_InventoryTransaction_Type' AND object_id = OBJECT_ID(N'dbo.InventoryTransaction'))
     CREATE INDEX IX_InventoryTransaction_Type ON dbo.InventoryTransaction (ClinicID, TransactionType, CreatedAt);
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Prescription_IsDispensed' AND object_id = OBJECT_ID(N'dbo.Prescription'))
+-- (018 replaces IsDispensed with DispenseStatus; skip this once the column is gone.)
+IF COL_LENGTH('dbo.Prescription', 'IsDispensed') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Prescription_IsDispensed' AND object_id = OBJECT_ID(N'dbo.Prescription'))
     CREATE INDEX IX_Prescription_IsDispensed ON dbo.Prescription (IsDispensed, MedicineID);
 GO
 

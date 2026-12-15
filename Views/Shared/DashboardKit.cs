@@ -20,6 +20,8 @@ public sealed class DashboardActions
     public Action<int> CreateBill { get; set; } = _ => { };
     public Action<int> ReceivePayment { get; set; } = _ => { };
     public Action<int> Dispense { get; set; } = _ => { };
+    /// <summary>"Dispense first": Prescriptions filtered to the visit (AppointmentID).</summary>
+    public Action<int> DispenseVisit { get; set; } = _ => { };
     public Action<RecordVaccination> BookFollowUp { get; set; } = _ => { };
     public Action BookAppointment { get; set; } = () => { };
     public Action WalkIn { get; set; } = () => { };
@@ -130,8 +132,9 @@ public static class DashboardKit
 
     /// <summary>Icon circle on the left; big number, gray label and an optional comparison line on the right; the whole card opens the module.</summary>
     public static View StatCard(string icon, string circleKey, string iconColorKey, string value, string label,
-        string sub = null, string subColorKey = "Muted", Action onTap = null)
+        string sub = null, string subColorKey = "Muted", Action onTap = null, bool alert = false)
     {
+        // alert: a light amber card (e.g. "Prescriptions to dispense" while something waits).
         var grid = new Grid { ColumnSpacing = 14, ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star) } };
         grid.Add(new IconBadge { Icon = icon, Size = 44, IconSize = 22, CircleColor = ThemeResources.Color(circleKey), IconColor = ThemeResources.Color(iconColorKey), VerticalOptions = LayoutOptions.Center }, 0, 0);
         var text = new VerticalStackLayout
@@ -147,19 +150,24 @@ public static class DashboardKit
             text.Children.Add(new Label { Text = sub, FontSize = 12.5, FontFamily = "DMSansMedium", TextColor = ThemeResources.Color(subColorKey), LineBreakMode = LineBreakMode.WordWrap, Margin = new Thickness(0, 2, 0, 0), HorizontalTextAlignment = TextAlignment.End });
         grid.Add(text, 1, 0);
         var card = new Border { Style = ThemeResources.Get<Style>("WorkspaceCard"), Padding = new Thickness(18), Content = grid };
-        if (onTap != null) Clickable(card, onTap, label);
+        if (alert)
+        {
+            card.BackgroundColor = ThemeResources.Color("WarningBox");
+            card.Stroke = ThemeResources.Color("WarningSoft");
+        }
+        if (onTap != null) Clickable(card, onTap, label, alert ? "WarningSoft" : "BorderColor");
         return card;
     }
 
     /// <summary>Hover border #9FD4E3 and a hand cursor; a tap runs <paramref name="onTap"/>.</summary>
-    public static void Clickable(Border card, Action onTap, string description)
+    public static void Clickable(Border card, Action onTap, string description, string restStrokeKey = "BorderColor")
     {
         var tap = new TapGestureRecognizer();
         tap.Tapped += (s, e) => onTap();
         card.GestureRecognizers.Add(tap);
         var hover = new PointerGestureRecognizer();
         hover.PointerEntered += (s, e) => card.Stroke = ThemeResources.Color("CardHoverBorder");
-        hover.PointerExited += (s, e) => card.Stroke = ThemeResources.Color("BorderColor");
+        hover.PointerExited += (s, e) => card.Stroke = ThemeResources.Color(restStrokeKey);
         card.GestureRecognizers.Add(hover);
         HandCursor.Apply(card);
         SemanticProperties.SetDescription(card, description);

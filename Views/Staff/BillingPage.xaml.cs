@@ -16,19 +16,9 @@ public partial class BillingPage : ContentView
 {
     public const int ReadyTab = 0, BillsTab = 1, PaymentsTab = 2;
 
-    private static readonly TableColumn[] ReadyColumns =
-    {
-        new("Visit date", 110), new("Pet", 150), new("Owner", 140), new("Vet", 150), new("Reason · items", 190), new("", 120)
-    };
-
-    // Total and paid share a column so the actions stay visible at the normal window size.
-    private static readonly TableColumn[] PaymentColumns =
-    {
-        new("Date & time", 120), new("Bill no.", 120), new("Owner", 150), new("Method", 125), new("Reference no.", 115), new("Amount", 105), new("Received by", 125)
-    };
 
     private readonly List<(Label Label, BoxView Line, Border Count)> _tabs = new();
-    private TableColumn[] _billColumns;
+    private FlexColumn[] _billColumns;
     private IDispatcherTimer _searchTimer;
     private int _page = 1, _pageCount = 1;
     private bool _canManage;
@@ -78,6 +68,7 @@ public partial class BillingPage : ContentView
     public event EventHandler<int> PageRequested;
     public event EventHandler<int> TabChanged;
     public event EventHandler<ReadyToBillVisit> CreateBillRequested;
+    public event EventHandler<ReadyToBillVisit> DispenseFirstRequested;
     public event EventHandler<Bill> BillSelected;
     public event EventHandler<Bill> PaymentRequested;
     public event EventHandler<(View Anchor, Bill Bill)> MenuRequested;
@@ -94,10 +85,10 @@ public partial class BillingPage : ContentView
     public void SetCanManage(bool canManage)
     {
         _canManage = canManage;
-        _billColumns = new TableColumn[]
+        _billColumns = new FlexColumn[]
         {
-            new("Bill no.", 112), new("Date", 102), new("Owner · pet", canManage ? 146 : 196), new("Total · paid", 108), new("Balance", 90),
-            new("Status", 92), new("", canManage ? 210 : 60)
+            new("Bill no.", 138), new("Date", 128), new("Owner · pet", 150, true), new("Total · paid", 115), new("Payable", 100),
+            new("Status", 105), new("", canManage ? 210 : 60)
         };
     }
 
@@ -108,7 +99,7 @@ public partial class BillingPage : ContentView
             PageKit.SummaryCard("wallet", "Mint", CurrencyHelper.Peso(s.CollectedToday), "Collected today", "CompletedText"),
             PageKit.SummaryCard("receipt", "OrangeSoft", s.Unpaid.ToString("N0"), "Unpaid bills", "Orange"),
             PageKit.SummaryCard("hourglass", "WarningBox", s.Partial.ToString("N0"), "Partially paid", "ConsultText"),
-            PageKit.SummaryCard("circle-dollar-sign", "PaleBlue", CurrencyHelper.Peso(s.Outstanding), "Outstanding balance")
+            PageKit.SummaryCard("circle-dollar-sign", "PaleBlue", CurrencyHelper.Peso(s.Outstanding), "Payables")
         };
         PageKit.PlaceInGrid(SummaryGrid, cards, SummaryColumns());
         var count = _tabs[ReadyTab].Count;
@@ -141,12 +132,12 @@ public partial class BillingPage : ContentView
             return;
         }
 
-        TableState.IsVisible = false;
-        TableScroll.IsVisible = true;
-        TableStack.Children.Add(PageKit.HeaderRow(ReadyColumns));
+        // A FlexTable: pet, owner, vet and the reason / items share the spare width.
+        var table = new FlexTable(new("Visit date", 110), new("Pet", 150, true), new("Owner", 140, true), new("Vet", 150, true),
+            new("Reason · items", 200, true), new("", 150));
         foreach (var v in visits)
         {
-            var grid = PageKit.RowGrid(ReadyColumns, 66);
+            var grid = table.NewRow(66);
             grid.Add(TwoLines(v.VisitDate.ToString("MMM d, yyyy"), TimeSlotHelper.Format(v.VisitTime)), 0, 0);
             grid.Add(new HorizontalStackLayout
             {
@@ -154,11 +145,17 @@ public partial class BillingPage : ContentView
                 Children =
                 {
                     PetsPage.SpeciesAvatar(v.Species, 34),
-                    new Label { Text = v.PetName, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center, LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 95 }
+                    new Label { Text = v.PetName, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center, LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 130 }
                 }
             }, 1, 0);
-            grid.Add(PageKit.Cell(v.OwnerName), 2, 0);
-            grid.Add(PageKit.Cell(v.VetName), 3, 0);
+            var owner = PageKit.Cell(v.OwnerName);
+            owner.LineBreakMode = LineBreakMode.TailTruncation;
+            owner.Margin = new Thickness(0, 0, 12, 0);
+            grid.Add(owner, 2, 0);
+            var vet = PageKit.Cell(v.VetName);
+            vet.LineBreakMode = LineBreakMode.TailTruncation;
+            vet.Margin = new Thickness(0, 0, 12, 0);
+            grid.Add(vet, 3, 0);
             grid.Add(new VerticalStackLayout
             {
                 Spacing = 4,
@@ -166,14 +163,23 @@ public partial class BillingPage : ContentView
                 Children =
                 {
                     Badges.Pill(Shorten(v.Reason, 24), "BodyText", "LightGray"),
-                    new Label { Text = v.ItemsText, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 175, HorizontalOptions = LayoutOptions.Start }
+                    // Dispensing alerts: the amber "2 to dispense" takes the items line (the items stay in the tooltip).
+                    v.ToDispense > 0
+                        ? WithTip(Badges.Pill(v.ToDispense + " to dispense", "ConsultText", "WarningSoft"), v.ItemsText)
+                        : new Label { Text = v.ItemsText, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 175, HorizontalOptions = LayoutOptions.Start }
                 }
             }, 4, 0);
-            if (_canManage) grid.Add(PharmacyKit.SmallButton("Create bill", "receipt", true, () => CreateBillRequested?.Invoke(this, v), "Create bill for " + v.PetName), 5, 0);
+            // Dispensing alerts: prescriptions still pending → the navy outline "Dispense first" (opens Prescriptions for the visit).
+            if (_canManage)
+                grid.Add(v.ToDispense > 0
+                    ? PharmacyKit.SmallButton("Dispense first", "pill", false, () => DispenseFirstRequested?.Invoke(this, v), "Dispense " + v.PetName + "'s prescriptions first")
+                    : PharmacyKit.SmallButton("Create bill", "receipt", true, () => CreateBillRequested?.Invoke(this, v), "Create bill for " + v.PetName), 5, 0);
             PageKit.AddRowHover(grid);
-            TableStack.Children.Add(PageKit.WithBottomLine(grid));
+            table.AddRow(grid);
         }
-        Dispatcher.Dispatch(async () => await TableScroll.ScrollToAsync(0, 0, false));
+        TableScroll.IsVisible = false;
+        TableState.Content = table;
+        TableState.IsVisible = true;
     }
 
     // Bills -------------------------------------------------------------------------------------------------------
@@ -189,21 +195,24 @@ public partial class BillingPage : ContentView
                                : PageKit.EmptyState("receipt", "No bills yet", "Create one from the Ready to bill tab."));
             return;
         }
-        TableState.IsVisible = false;
-        TableScroll.IsVisible = true;
-        TableStack.Children.Add(PageKit.HeaderRow(_billColumns));
-        foreach (var b in page.Items) TableStack.Children.Add(BillRow(b));
+        var table = new FlexTable(_billColumns);
+        foreach (var b in page.Items) AddBillRow(table, b);
+        TableScroll.IsVisible = false;
+        TableState.Content = table;
+        TableState.IsVisible = true;
         ShowPager(page.Page, page.PageSize, page.TotalCount, page.From, page.To, "bill", "bills");
         Dispatcher.Dispatch(async () => await TableScroll.ScrollToAsync(0, 0, false));
     }
 
-    private View BillRow(Bill b)
+    private void AddBillRow(FlexTable table, Bill b)
     {
-        var grid = PageKit.RowGrid(_billColumns, 64);
+        var grid = table.NewRow(64);
         bool isVoid = b.Status == BillStatuses.Void;
         grid.Add(new Label { Text = b.NumberText, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 0, 0);
         grid.Add(PageKit.Cell(b.BillDate.ToString("MMM d, yyyy")), 1, 0);
-        grid.Add(TwoLines(b.OwnerName, b.PetName), 2, 0);
+        var who = TwoLines(b.OwnerName, b.PetName);
+        who.Margin = new Thickness(0, 0, 12, 0);
+        grid.Add(who, 2, 0);
         grid.Add(new VerticalStackLayout
         {
             VerticalOptions = LayoutOptions.Center,
@@ -238,8 +247,7 @@ public partial class BillingPage : ContentView
         actions.Children.Add(menu);
         grid.Add(actions, 6, 0);
 
-        AddRowTap(grid, _billColumns, () => BillSelected?.Invoke(this, b));
-        return PageKit.WithBottomLine(grid);
+        table.AddRow(grid, () => BillSelected?.Invoke(this, b));
     }
 
     // Payments ----------------------------------------------------------------------------------------------------
@@ -254,25 +262,37 @@ public partial class BillingPage : ContentView
                                : PageKit.EmptyState("wallet", "No payments yet", "Payments appear here once received."));
             return;
         }
-        TableState.IsVisible = false;
-        TableScroll.IsVisible = true;
-        TableStack.Children.Add(PageKit.HeaderRow(PaymentColumns));
+        // A FlexTable: Bill no., Owner, Reference no. and Received by share the spare width, so names fit and
+        // nothing touches its neighbour; it scrolls sideways only when the window is really narrow.
+        var table = new FlexTable(new("Date & time", 120), new("Bill no.", 142), new("Owner", 150, true), new("Method", 120),
+            new("Reference no.", 130, true), new("Amount", 110), new("Received by", 150, true));
         foreach (var p in page.Items)
         {
-            var grid = PageKit.RowGrid(PaymentColumns, 60);
-            grid.Add(TwoLines(p.PaymentDate.ToString("MMM d, yyyy"), p.PaymentDate.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture)), 0, 0);
-            grid.Add(new Label { Text = p.BillNo, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 1, 0);
-            grid.Add(PageKit.Cell(p.OwnerName), 2, 0);
-            grid.Add(Badges.PaymentMethod(p.PaymentMethod), 3, 0);
-            grid.Add(PageKit.Cell(string.IsNullOrEmpty(p.ReferenceNo) ? "—" : p.ReferenceNo, muted: true), 4, 0);
-            grid.Add(new Label { Text = CurrencyHelper.Peso(p.AmountPaid), FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center }, 5, 0);
-            var by = new VerticalStackLayout { VerticalOptions = LayoutOptions.Center, Children = { PageKit.Cell(p.ReceivedByName) } };
+            var row = table.NewRow(60);
+            row.Add(TwoLines(p.PaymentDate.ToString("MMM d, yyyy"), p.PaymentDate.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture)), 0, 0);
+            row.Add(new Label { Text = p.BillNo, FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center, LineBreakMode = LineBreakMode.NoWrap, Margin = new Thickness(0, 0, 12, 0) }, 1, 0);
+            var owner = PageKit.Cell(p.OwnerName);
+            owner.LineBreakMode = LineBreakMode.TailTruncation;
+            owner.Margin = new Thickness(0, 0, 12, 0);
+            row.Add(owner, 2, 0);
+            row.Add(Badges.PaymentMethod(p.PaymentMethod), 3, 0);
+            var reference = PageKit.Cell(string.IsNullOrEmpty(p.ReferenceNo) ? "—" : p.ReferenceNo, muted: true);
+            reference.LineBreakMode = LineBreakMode.TailTruncation;
+            reference.Margin = new Thickness(0, 0, 12, 0);
+            row.Add(reference, 4, 0);
+            row.Add(new Label { Text = CurrencyHelper.Peso(p.AmountPaid), FontFamily = "DMSansBold", FontSize = 14, TextColor = ThemeResources.Color("Navy"), VerticalOptions = LayoutOptions.Center, LineBreakMode = LineBreakMode.NoWrap }, 5, 0);
+            var receivedBy = PageKit.Cell(p.ReceivedByName);
+            receivedBy.LineBreakMode = LineBreakMode.TailTruncation;
+            var by = new VerticalStackLayout { VerticalOptions = LayoutOptions.Center, Children = { receivedBy } };
             if (p.SyncStatus != SyncStatuses.Synced) by.Children.Add(Badges.Sync(p.SyncStatus));
-            grid.Add(by, 6, 0);
+            row.Add(by, 6, 0);
             int billId = p.BillId;
-            AddRowTap(grid, PaymentColumns, () => PaymentBillSelected?.Invoke(this, billId), actionsColumn: false);
-            TableStack.Children.Add(PageKit.WithBottomLine(grid));
+            table.AddRow(row, () => PaymentBillSelected?.Invoke(this, billId), lastColumnIsActions: false);
         }
+        // The FlexTable has its own sideways scroll, so it sits in the state area instead of the bills' scroll view.
+        TableScroll.IsVisible = false;
+        TableState.Content = table;
+        TableState.IsVisible = true;
         TotalLabel.Text = "Total for selected period: " + CurrencyHelper.Peso(total);
         TotalBar.IsVisible = true;
         ShowPager(page.Page, page.PageSize, page.TotalCount, page.From, page.To, "payment", "payments");
@@ -296,10 +316,16 @@ public partial class BillingPage : ContentView
         VerticalOptions = LayoutOptions.Center,
         Children =
         {
-            new Label { Text = first, FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 150, HorizontalOptions = LayoutOptions.Start },
-            new Label { Text = second ?? string.Empty, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 150, HorizontalOptions = LayoutOptions.Start }
+            new Label { Text = first, FontSize = 14, TextColor = ThemeResources.Color("Navy"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 260, HorizontalOptions = LayoutOptions.Start },
+            new Label { Text = second ?? string.Empty, FontSize = 12.5, TextColor = ThemeResources.Color("Muted"), LineBreakMode = LineBreakMode.TailTruncation, MaximumWidthRequest = 260, HorizontalOptions = LayoutOptions.Start }
         }
     };
+
+    private static View WithTip(View view, string tip)
+    {
+        ToolTipProperties.SetText(view, tip);
+        return view;
+    }
 
     private static string Shorten(string text, int max) => string.IsNullOrEmpty(text) || text.Length <= max ? text : text.Substring(0, max - 1) + "…";
 

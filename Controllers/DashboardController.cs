@@ -64,7 +64,14 @@ public sealed partial class DashboardController
 
     public Task<VetDashboardData> GetVetDashboardAsync() => _dashboard.GetVetAsync(ClinicId, _session.UserId, DateTime.Today);
 
-    public Task<StaffDashboardData> GetStaffDashboardAsync() => _dashboard.GetStaffAsync(ClinicId, DateTime.Today);
+    public async Task<StaffDashboardData> GetStaffDashboardAsync()
+    {
+        var data = await _dashboard.GetStaffAsync(ClinicId, DateTime.Today);
+        // CRM features: the "Follow-ups today" card (rows not hidden by a recent contact).
+        var followUps = await new ContactLogRepository().GetFollowUpsAsync(ClinicId, DateTime.Today, FollowUpRules.FromSettings());
+        data.FollowUpsToday = followUps.Count(f => !f.Snoozed);
+        return data;
+    }
 
     public async Task<Appointment> GetNextPatientAsync() => (await GetVetDashboardAsync()).NextPatient;
 
@@ -165,6 +172,7 @@ public sealed partial class DashboardController
         CreateBill = appointmentId => OpenCreateBill?.Invoke(appointmentId),
         ReceivePayment = billId => OpenModule(MenuCatalog.Billing, billId, "pay"),
         Dispense = id => OpenModule(MenuCatalog.Prescriptions, null, "dispense:" + id),
+        DispenseVisit = appointmentId => OpenModule(MenuCatalog.Prescriptions, null, "visit:" + appointmentId),
         OpenRecord = id => OpenModule(MenuCatalog.MedicalRecords, id, null),
         BookFollowUp = v => _ = BookFollowUpAsync(v),
         BookAppointment = () => _ = BookAsync(),
